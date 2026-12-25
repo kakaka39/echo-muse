@@ -1,0 +1,46 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Storm cloud -->
+    <path android:pathData="M13.5,29.5H34.5C38.6,29.5 42,26.3 42,22.3C42,18.7 39.2,15.7 35.6,15.3C34.4,10.8 30.2,7.5 25.2,7.5C19.3,7.5 14.5,12.1 14.2,17.9C10.6,18.3 8,21.3 8,24.8C8,27.4 10.5,29.5 13.5,29.5Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="25"
+                android:startY="7.5"
+                android:endX="25"
+                android:endY="29.5">
+                <item android:offset="0" android:color="#FFB6C2D1" />
+                <item android:offset="0.55" android:color="#FF728197" />
+                <item android:offset="1" android:color="#FF475569" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Rain accents -->
+    <path android:pathData="M14.8,33L13,38"
+        android:strokeWidth="2.4"
+        android:strokeColor="#FF38BDF8"
+        android:strokeLineCap="round" />
+    <path android:pathData="M34.2,33L32.4,38"
+        android:strokeWidth="2.4"
+        android:strokeColor="#FF38BDF8"
+        android:strokeLineCap="round" />
+    <!-- Bright lightning bolt -->
+    <path android:pathData="M25.2,24L18.5,34.2H24.2L21.8,44L31.2,31.2H25.2L27.5,24Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="25"
+                android:startY="24"
+                android:endX="24"
+                android:endY="44">
+                <item android:offset="0" android:color="#FFFFF176" />
+                <item android:offset="0.5" android:color="#FFFFCA28" />
+                <item android:offset="1" android:color="#FFF59E0B" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

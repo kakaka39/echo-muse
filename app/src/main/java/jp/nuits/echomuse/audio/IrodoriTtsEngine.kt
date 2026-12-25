@@ -37,15 +37,16 @@ class MuteablePcmSink(
     private val delegate: AndroidPcm24kTrack,
     @Volatile var muted: Boolean,
     @Volatile var irodoriSpeaking: Boolean = false,
+    @Volatile var typingActive: Boolean = false,
 ) : VoicePcmSink, Closeable {
     override val queueCapacityBytes: Int
         get() = delegate.queueCapacityBytes
 
     override val queuedBytes: Int
-        get() = if (muted) {
-            if (irodoriSpeaking) 4800 else 0
-        } else {
-            delegate.queuedBytes
+        get() = when {
+            typingActive -> maxOf(delegate.queuedBytes, 4800)
+            muted -> if (irodoriSpeaking) 4800 else 0
+            else -> delegate.queuedBytes
         }
 
     override fun writePcm(pcm: ByteArray): Int {

@@ -76,6 +76,8 @@ import jp.nuits.echomuse.service.EchoMuseUiState
 import jp.nuits.echomuse.service.ErrorSeverity
 import jp.nuits.echomuse.service.MediaAccessService
 import jp.nuits.echomuse.service.ScreenStage
+import jp.nuits.echomuse.service.WeatherKind
+import jp.nuits.echomuse.service.WeatherLocation
 import jp.nuits.muse.protocol.AvatarAssets
 import jp.nuits.muse.protocol.GadgetStateStore
 import jp.nuits.muse.wakeword.WakeSensitivity
@@ -269,12 +271,22 @@ class MainActivity : Activity() {
     private lateinit var settingsOverlay: FrameLayout
 
     private lateinit var micState: TextView
-    private lateinit var talk: TextView
-    private lateinit var standbyTypeBtn: FrameLayout
     private lateinit var walk: StandbyMotion
     private lateinit var clockTextView: TextView
     private lateinit var dateTextView: TextView
     private lateinit var pinnedNoticeView: TextView
+    private lateinit var weatherCard: LinearLayout
+    private lateinit var weatherNowIcon: ImageView
+    private lateinit var weatherNowTemp: TextView
+    private lateinit var weatherNowDetail: TextView
+    private lateinit var weatherCityText: TextView
+    private data class WeatherSlotViews(
+        val time: TextView,
+        val icon: ImageView,
+        val temp: TextView,
+        val precip: TextView,
+    )
+    private lateinit var weatherSlotViews: List<WeatherSlotViews>
     private lateinit var standbyNightBtn: TextView
     private lateinit var standbyPrimaryCard: FrameLayout
     private lateinit var standbyAvatarImage: ImageView
@@ -317,6 +329,7 @@ class MainActivity : Activity() {
 
     private lateinit var tokenStatus: TextView
     private lateinit var pairStatus: TextView
+    private lateinit var weatherLocationStatus: TextView
     private lateinit var wakeSwitch: android.widget.Switch
     private lateinit var chatButton: TextView
     private lateinit var chatLabel: TextView
@@ -634,11 +647,16 @@ class MainActivity : Activity() {
             chatLabel = label(getString(R.string.app_name), 24, true).apply {
                 icon(R.drawable.ic_wave, 34, mint)
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                maxWidth = 248
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
-            addView(chatLabel, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-            micState = label("", 17, true).apply { setPadding(12, 0, 0, 0) }
+            addView(chatLabel, LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT))
+            micState = label("", 17, true).apply {
+                minHeight = 54
+                setPadding(12, 0, 12, 0)
+                setOnClickListener { standbyPrimaryCard.performClick() }
+            }
             addView(micState)
         }
         panel.place(brand, 40, 28, 310, 54)
@@ -651,20 +669,86 @@ class MainActivity : Activity() {
         }
         panel.place(gear, 424, 28, 54, 54)
         val clock = FrameLayout(context).apply {
-            clockTextView = label("", 144).apply {
+            clockTextView = label("", 108).apply {
                 typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
                 letterSpacing = -0.04f
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
             }
-            place(clockTextView, 0, 0, 420, 170)
-            dateTextView = label("", 26).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
-            place(dateTextView, 9, 157, 410, 42)
-            pinnedNoticeView = label("", 17).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
-            place(pinnedNoticeView, 9, 200, 426, 56)
+            place(clockTextView, 0, 0, 260, 114)
+            dateTextView = label("", 22).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
+            place(dateTextView, 262, 16, 182, 38)
+            pinnedNoticeView = label("", 15).apply {
+                gravity = Gravity.START or Gravity.TOP
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(0xFFD4DAEF.toInt())
+            }
+            place(pinnedNoticeView, 262, 56, 182, 54)
+            weatherCard = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundedBg(0x1A0B1639, 22f, 0x33FFFFFF, 1)
+                setPadding(16, 14, 16, 14)
+                isClickable = true
+                setOnClickListener {
+                    walk.stop()
+                    showWeatherLocationDialog()
+                }
+                val topRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                weatherNowIcon = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+                topRow.addView(weatherNowIcon, LinearLayout.LayoutParams(48, 48).apply { marginEnd = 10 })
+                weatherNowTemp = label("--°", 40, true).apply {
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                }
+                topRow.addView(weatherNowTemp, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = 12 })
+                weatherNowDetail = label(getString(R.string.weather_loading), 17).apply {
+                    setTextColor(0xFFD4DAEF.toInt())
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    maxLines = 2
+                    setLineSpacing(3f, 1.0f)
+                }
+                topRow.addView(weatherNowDetail, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                weatherCityText = label("", 16, true).apply {
+                    setTextColor(0xFFB4C1DF.toInt())
+                    gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                topRow.addView(weatherCityText, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = 6 })
+                addView(topRow, LinearLayout.LayoutParams(MATCH_PARENT, 62))
+
+                addView(View(context).apply { setBackgroundColor(0x28FFFFFF) },
+                    LinearLayout.LayoutParams(MATCH_PARENT, 1).apply { topMargin = 10; bottomMargin = 10 })
+
+                val slotRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                weatherSlotViews = List(4) {
+                    val col = LinearLayout(context).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER_HORIZONTAL
+                    }
+                    val t = label("--", 16).apply { setTextColor(0xFFB4C1DF.toInt()) }
+                    val ic = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+                    val temp = label("--°", 18, true)
+                    val pop = label("--%", 15).apply { setTextColor(0xFF7DD3FC.toInt()) }
+                    col.addView(t, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                    col.addView(ic, LinearLayout.LayoutParams(32, 32).apply { topMargin = 2; bottomMargin = 2 })
+                    col.addView(temp, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                    col.addView(pop, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                    slotRow.addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    WeatherSlotViews(t, ic, temp, pop)
+                }
+                addView(slotRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            }
+            place(weatherCard, 2, 128, 440, 212)
         }
-        panel.place(clock, 35, 105, 440, 256)
-        clock.pivotY = 105f
-        clock.pivotX = 172f
+        panel.place(clock, 35, 96, 444, 350)
+        clock.pivotY = 175f
+        clock.pivotX = 222f
         val portrait = FrameLayout(context).apply {
             background = roundedBg(0x17FFFFFF, 224f)
         }
@@ -693,23 +777,7 @@ class MainActivity : Activity() {
             setPadding(44, 0, 44, 0)
         }
         standbyPrimaryCard.addView(standbyPrimaryTitle, MATCH_PARENT, MATCH_PARENT)
-        talk = label("", 25, true).apply {
-            setTextColor(ink)
-            maxLines = 1
-            setOnClickListener { standbyPrimaryCard.performClick() }
-        }
-        standbyTypeBtn = iconRoundButton(R.drawable.ic_keyboard, 30, 37f, getString(R.string.cd_type_message)) {
-            walk.stop()
-            showTextChatInputDialog()
-        }
-        val talkRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(talk, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-            addView(standbyTypeBtn, LinearLayout.LayoutParams(74, 74).apply { marginStart = 12 })
-        }
-        panel.place(talkRow, 40, 372, 438, 74)
-        walk = StandbyMotion(panel, lake, shade, portrait, clock, talkRow, listOf(gear, standbyNightBtn, brand))
+        walk = StandbyMotion(panel, lake, shade, portrait, clock, null, listOf(gear, standbyNightBtn, brand))
     }
 
     private fun buildCallLayout() = FrameLayout(this).apply {
@@ -886,11 +954,24 @@ class MainActivity : Activity() {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
         }, 40, 28, 400, 54)
         place(roundButton(R.drawable.ic_close, getString(R.string.cd_close)) { overlay.visibility = View.GONE }, 866, 28, 54, 54)
-        fun row(title: String, y: Int): LinearLayout {
+        val list = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val scroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = true
+            addView(list, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        place(scroll, 40, 82, 880, 386)
+        var rowCount = 0
+        fun row(title: String): LinearLayout {
+            if (rowCount > 0) {
+                list.addView(View(context).apply { setBackgroundColor(0x21FFFFFF) },
+                    LinearLayout.LayoutParams(MATCH_PARENT, 1))
+            }
+            rowCount++
             val line = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
             line.addView(label(title, 22).apply { gravity = Gravity.CENTER_VERTICAL }, LinearLayout.LayoutParams(0, 62, 1f))
-            place(line, 40, y, 880, 64)
-            if (y > 82) place(View(context).apply { setBackgroundColor(0x21FFFFFF) }, 40, y, 880, 1)
+            list.addView(line, LinearLayout.LayoutParams(MATCH_PARENT, 64))
             return line
         }
         fun LinearLayout.option(name: String, action: () -> Unit): TextView {
@@ -902,12 +983,12 @@ class MainActivity : Activity() {
             addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, 48).apply { marginStart = 14 })
             return button
         }
-        chatButton = row(getString(R.string.settings_row_chat), 82).option("") { showChatPicker() }.apply {
+        chatButton = row(getString(R.string.settings_row_chat)).option("") { showChatPicker() }.apply {
             maxWidth = 590
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        val modes = row(getString(R.string.settings_row_call_mode), 146)
+        val modes = row(getString(R.string.settings_row_call_mode))
         modeButtons = listOf(
             getString(R.string.settings_mode_voice),
             getString(R.string.settings_mode_video),
@@ -921,6 +1002,13 @@ class MainActivity : Activity() {
             overlay.visibility = View.GONE
             showIrodoriTtsDialog()
         }
+        val weather = row(getString(R.string.settings_row_weather))
+        weatherLocationStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
+        weather.addView(weatherLocationStatus)
+        weather.option(getString(R.string.settings_action_change)) {
+            overlay.visibility = View.GONE
+            showWeatherLocationDialog()
+        }
         wakeSwitch = android.widget.Switch(context).apply {
             contentDescription = getString(R.string.cd_wake_listening)
             thumbTintList = android.content.res.ColorStateList(
@@ -928,8 +1016,8 @@ class MainActivity : Activity() {
             switchMinWidth = 70
             setOnClickListener { EchoMuseRuntime.setWakeWordEnabled(isChecked) }
         }
-        row(getString(R.string.settings_row_wake), 210).addView(wakeSwitch, 80, 60)
-        val sensitivity = row(getString(R.string.settings_row_sensitivity), 274)
+        row(getString(R.string.settings_row_wake)).addView(wakeSwitch, 80, 60)
+        val sensitivity = row(getString(R.string.settings_row_sensitivity))
         sensitivityButtons = mapOf(
             WakeSensitivity.LOW to getString(R.string.settings_sensitivity_low),
             WakeSensitivity.DEFAULT to getString(R.string.settings_sensitivity_default),
@@ -937,14 +1025,14 @@ class MainActivity : Activity() {
         ).mapValues { (level, name) ->
             sensitivity.option(name) { EchoMuseRuntime.setWakeSensitivity(level) }
         }
-        val pairing = row(getString(R.string.settings_row_pairing), 338)
+        val pairing = row(getString(R.string.settings_row_pairing))
         pairStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
         pairing.addView(pairStatus)
         pairing.option(getString(R.string.settings_action_repair)) {
             overlay.visibility = View.GONE
             EchoMuseRuntime.openSetupStep(2)
         }
-        val token = row(getString(R.string.settings_row_token), 402)
+        val token = row(getString(R.string.settings_row_token))
         tokenStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
         token.addView(tokenStatus)
         token.option(getString(R.string.settings_action_change)) {
@@ -1128,12 +1216,139 @@ class MainActivity : Activity() {
             .setPositiveButton(getString(R.string.dialog_send), null)
             .setNegativeButton(getString(R.string.dialog_cancel), null)
             .create()
+        dialog.setOnDismissListener { EchoMuseRuntime.setCallTypingActive(false) }
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        EchoMuseRuntime.setCallTypingActive(true)
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(mint)
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(Color.WHITE)
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { submit() }
         input.requestFocus()
+    }
+
+    private fun showWeatherLocationDialog() {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(4))
+        }
+        val input = EditText(this).apply {
+            hint = getString(R.string.dialog_weather_hint)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_SEARCH
+            setSingleLine(true)
+        }
+        val status = label("", 14).apply {
+            setTextColor(0xFF94A3B8.toInt())
+            gravity = Gravity.START
+            setPadding(0, dp(6), 0, 0)
+        }
+        container.addView(input, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        container.addView(status, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(getString(R.string.dialog_weather_title))
+            .setView(container)
+            .setPositiveButton(getString(R.string.dialog_weather_search), null)
+            .setNegativeButton(getString(R.string.dialog_cancel), null)
+            .create()
+
+        fun doSearch() {
+            val query = input.text.toString().trim()
+            if (query.isEmpty()) return
+            status.text = getString(R.string.weather_loading)
+            status.setTextColor(0xFF94A3B8.toInt())
+            uiScope.launch {
+                val results = try {
+                    EchoMuseRuntime.searchWeatherLocations(query)
+                } catch (_: Exception) {
+                    status.text = getString(R.string.dialog_weather_error)
+                    status.setTextColor(0xFFFF949A.toInt())
+                    return@launch
+                }
+                if (results.isEmpty()) {
+                    status.text = getString(R.string.dialog_weather_not_found)
+                    status.setTextColor(0xFFFF949A.toInt())
+                    return@launch
+                }
+                dialog.dismiss()
+                if (results.size == 1) {
+                    EchoMuseRuntime.setWeatherLocation(results[0])
+                } else {
+                    val labels = results.map { it.name }.toTypedArray()
+                    AlertDialog.Builder(this@MainActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle(getString(R.string.dialog_weather_title))
+                        .setItems(labels) { d, idx ->
+                            d.dismiss()
+                            EchoMuseRuntime.setWeatherLocation(results[idx])
+                        }
+                        .setNegativeButton(getString(R.string.dialog_cancel), null)
+                        .show()
+                }
+            }
+        }
+
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                doSearch()
+                true
+            } else {
+                false
+            }
+        }
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(mint)
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(Color.WHITE)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { doSearch() }
+    }
+
+    private fun weatherIconRes(kind: WeatherKind, isDay: Boolean): Int = when (kind) {
+        WeatherKind.CLEAR -> if (isDay) R.drawable.ic_weather_clear else R.drawable.ic_weather_clear_night
+        WeatherKind.PARTLY_CLOUDY -> if (isDay) R.drawable.ic_weather_partly_cloudy else R.drawable.ic_weather_partly_cloudy_night
+        WeatherKind.CLOUDY -> R.drawable.ic_weather_cloudy
+        WeatherKind.RAIN -> R.drawable.ic_weather_rain
+        WeatherKind.SNOW -> R.drawable.ic_weather_snow
+        WeatherKind.THUNDER -> R.drawable.ic_weather_thunder
+    }
+
+    private fun renderWeather(st: EchoMuseUiState) {
+        val w = st.weather
+        weatherCityText.text = w?.locationName ?: st.weatherLocationName
+        if (w == null) {
+            weatherNowIcon.setImageResource(R.drawable.ic_weather_cloudy)
+            weatherNowIcon.alpha = 0.45f
+            weatherNowTemp.text = "--°"
+            weatherNowDetail.text = getString(R.string.weather_loading)
+            weatherSlotViews.forEach { slot ->
+                slot.time.text = "--"
+                slot.icon.setImageResource(R.drawable.ic_weather_cloudy)
+                slot.icon.alpha = 0.45f
+                slot.temp.text = "--°"
+                slot.precip.text = "--%"
+            }
+            return
+        }
+        weatherNowIcon.setImageResource(weatherIconRes(w.kind, w.isDay))
+        weatherNowIcon.alpha = 1f
+        weatherNowTemp.text = "${w.currentTempC}°"
+        weatherNowDetail.text = getString(R.string.weather_hi_lo, w.highTempC, w.lowTempC) + "\n" +
+            getString(R.string.weather_precip, w.precipProb)
+        weatherSlotViews.forEachIndexed { idx, views ->
+            val item = w.slots.getOrNull(idx)
+            if (item == null) {
+                views.time.text = "--"
+                views.icon.setImageResource(R.drawable.ic_weather_cloudy)
+                views.icon.alpha = 0.45f
+                views.temp.text = "--°"
+                views.precip.text = "--%"
+            } else {
+                views.time.text = getString(R.string.weather_hour_fmt, item.hour)
+                views.icon.setImageResource(weatherIconRes(item.kind, item.isDay))
+                views.icon.alpha = 1f
+                views.temp.text = "${item.tempC}°"
+                views.precip.text = "${item.precipProb}%"
+            }
+        }
     }
 
     private fun showIrodoriTtsDialog() {
@@ -1355,24 +1570,7 @@ class MainActivity : Activity() {
         val muted = st.hardwareMicMuted
         val blocked = muted && st.errorSeverity == ErrorSeverity.NONE
         standbyPrimaryCard.isEnabled = !blocked
-        talk.isEnabled = !blocked
-        val canType = st.isPaired && st.linkConnected
-        standbyTypeBtn.isEnabled = canType
-        standbyTypeBtn.alpha = if (canType) 1f else 0.4f
-        val action = when (st.errorSeverity) {
-            ErrorSeverity.AUTH_REQUIRED -> getString(R.string.standby_action_repair)
-            ErrorSeverity.NETWORK_WARNING -> getString(R.string.standby_action_reconnect)
-            else -> if (blocked) getString(R.string.standby_action_unmute_top) else getString(R.string.standby_action_tap_to_talk)
-        }
-        if (talk.text != action) {
-            talk.text = action
-            val inset = if (blocked || st.errorSeverity != ErrorSeverity.NONE) 16 else 48
-            talk.setPadding(inset, 0, inset, 0)
-            talk.background = roundedBg(if (blocked) 0x20FFFFFF else mint, 37f)
-            talk.setTextColor(if (blocked) Color.WHITE else ink)
-            if (blocked || st.errorSeverity != ErrorSeverity.NONE) talk.setCompoundDrawables(null, null, null, null)
-            else talk.icon(R.drawable.ic_mic, 30, ink)
-        }
+        micState.isEnabled = !blocked
         if (micState.tag != muted) {
             micState.tag = muted
             micState.text = if (muted) getString(R.string.standby_mic_off) else ""
@@ -1387,6 +1585,7 @@ class MainActivity : Activity() {
             standbyNightBtn.contentDescription = if (st.nightDimEnabled) getString(R.string.cd_normal_brightness) else getString(R.string.cd_night_mode)
         }
         pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
+        renderWeather(st)
         val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && st.avatarAssets.hasAnyMedia
         standbyPrimaryTitle.visibility = if (hasAvatar) View.GONE else View.VISIBLE
         if (hasAvatar) {
@@ -1581,6 +1780,7 @@ class MainActivity : Activity() {
             else -> 0
         }
         modeButtons.forEachIndexed { i, button -> button.selectOption(i == activeMode) }
+        weatherLocationStatus.text = st.weather?.locationName ?: st.weatherLocationName
         tokenStatus.text = if (st.hasSdkToken) getString(R.string.settings_token_registered) else getString(R.string.settings_token_unregistered)
         pairStatus.text = st.bleName + " • " + if (st.isPaired) st.linkStatusText else getString(R.string.settings_pair_disconnected)
     }

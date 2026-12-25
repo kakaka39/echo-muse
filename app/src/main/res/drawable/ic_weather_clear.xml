@@ -1,0 +1,42 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Soft radial glow halo -->
+    <path android:pathData="M24,24m-20,0a20,20 0,1 1,40 0a20,20 0,1 1,-40 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="24"
+                android:centerY="24"
+                android:gradientRadius="20">
+                <item android:offset="0" android:color="#66FFC83D" />
+                <item android:offset="0.65" android:color="#22FFA726" />
+                <item android:offset="1" android:color="#00FFA726" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Sun rays -->
+    <path
+        android:pathData="M24,5.5V9M24,39V42.5M5.5,24H9M39,24H42.5M10.9,10.9L13.4,13.4M34.6,34.6L37.1,37.1M37.1,10.9L34.6,13.4M13.4,34.6L10.9,37.1"
+        android:strokeWidth="2.8"
+        android:strokeColor="#FFD54F"
+        android:strokeLineCap="round" />
+    <!-- Core sun disc -->
+    <path android:pathData="M24,24m-11.5,0a11.5,11.5 0,1 1,23 0a11.5,11.5 0,1 1,-23 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="16"
+                android:startY="12"
+                android:endX="32"
+                android:endY="36">
+                <item android:offset="0" android:color="#FFFFF176" />
+                <item android:offset="0.48" android:color="#FFFFCA28" />
+                <item android:offset="1" android:color="#FFFB8C00" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

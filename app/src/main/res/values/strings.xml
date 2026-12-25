@@ -93,7 +93,7 @@
     <string name="call_mode_voice">Voice call</string>
     <string name="call_mode_video_live">Video call  •  LIVE</string>
     <string name="call_mode_video">Video call</string>
-    <string name="call_mode_irodori">Irodori Voice</string>
+    <string name="call_mode_irodori">Irodori</string>
     <string name="call_phase_connecting">Connecting</string>
     <string name="call_phase_waking">Starting up (usually 5–15s)</string>
     <string name="call_phase_countdown">Ending in %1$ds — speak to continue</string>
@@ -128,6 +128,16 @@
     <string name="text_chat_user_prefix">You: </string>
     <string name="call_phase_text_ready">Type a message</string>
     <string name="error_text_chat_disconnected">Not connected to Muse</string>
+    <string name="weather_loading">Loading weather…</string>
+    <string name="weather_hi_lo">H:%1$d° L:%2$d°</string>
+    <string name="weather_precip">Rain %1$d%%</string>
+    <string name="weather_hour_fmt">%1$d:00</string>
+    <string name="dialog_weather_title">Weather location</string>
+    <string name="dialog_weather_hint">City name (e.g. Tokyo, Osaka)</string>
+    <string name="dialog_weather_search">Search</string>
+    <string name="dialog_weather_not_found">City not found</string>
+    <string name="dialog_weather_error">Search failed</string>
+    <string name="settings_row_weather">Weather location</string>
     <string name="settings_row_wake">Wake with \"Hey Muse\"</string>
     <string name="settings_row_sensitivity">Hey Muse sensitivity</string>
     <string name="settings_sensitivity_low">Low</string>

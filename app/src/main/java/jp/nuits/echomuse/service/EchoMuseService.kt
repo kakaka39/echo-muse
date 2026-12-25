@@ -173,6 +173,8 @@ data class EchoMuseUiState(
     val videoTransport: String = "",
     val errorSeverity: ErrorSeverity = ErrorSeverity.NONE,
     val errorMessage: String = "",
+    val weather: WeatherSnapshot? = null,
+    val weatherLocationName: String = WeatherLocation.DEFAULT.name,
     val setupOverrideStep: Int? = null,
     val postHangupGuardUntilElapsedMs: Long = 0L,
 ) {
@@ -241,6 +243,9 @@ object EchoMuseRuntime {
     private val soundInterruptions = AtomicLong()
     private val commandSlots = CommandSlots()
     private var irodoriTtsStore: IrodoriTtsStore? = null
+    private var weatherLocationStore: WeatherLocationStore? = null
+    private var weatherLoopJob: Job? = null
+    private var weatherRefreshJob: Job? = null
     @Volatile
     private var currentIrodoriSpeaker: IrodoriCallSpeaker? = null
     @Volatile
@@ -253,6 +258,12 @@ object EchoMuseRuntime {
     private var textChatSpeakerFellBack: Boolean = false
     @Volatile
     private var textChatUsesIrodori: Boolean = false
+    private val callTypingActive = AtomicBoolean(false)
+    private var callTypingKeepAliveJob: Job? = null
+    @Volatile
+    private var activeCallSink: MuteablePcmSink? = null
+    @Volatile
+    private var activeCallSilenceTimer: CallSilenceTimer? = null
     private var soundPlayer: SoundPlayer? = null
     internal var soundPlayerFactory: () -> SoundPlayer = ::AndroidSoundPlayer
     private var bleServer: AndroidBlePairingServer? = null
@@ -372,6 +383,8 @@ object EchoMuseRuntime {
     private const val PENDING_END_CALL_TTL_MS = 10 * 60_000L
     private const val AVATAR_SYNC_INTERVAL_MS = 10_000L
     private const val CALL_AVATAR_SYNC_INTERVAL_MS = 2_000L
+    private const val WEATHER_REFRESH_MS = 30 * 60_000L
+    private const val WEATHER_RETRY_MS = 2 * 60_000L
 
     private val prewarmLock = Any()
     @Volatile
@@ -440,14 +453,19 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             if (irodoriTtsStore == null) {
                 irodoriTtsStore = IrodoriTtsStore(ctx)
             }
+            if (weatherLocationStore == null) {
+                weatherLocationStore = WeatherLocationStore(ctx)
+            }
             val savedStt = ctx.getSharedPreferences("echomuse_prefs", Context.MODE_PRIVATE)
                 .getBoolean("stt_chat_mode", false)
             val ttsConfigured = irodoriTtsStore?.load()?.isConfigured == true
+            val weatherLoc = weatherLocationStore?.load() ?: WeatherLocation.DEFAULT
             _state.update {
                 it.copy(
                     sttChatModeEnabled = savedStt,
                     videoCallEnabled = if (savedStt) false else it.videoCallEnabled,
                     irodoriTtsConfigured = ttsConfigured,
+                    weatherLocationName = weatherLoc.name.substringBefore(" (").ifBlank { weatherLoc.name },
                 )
             }
         }
@@ -1239,6 +1257,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 val irodoriActive = useIrodori && ttsStore?.load()?.isConfigured == true
                 val irodoriFellBack = AtomicBoolean(false)
                 val sink = MuteablePcmSink(track!!, muted = irodoriActive)
+                sink.typingActive = callTypingActive.get()
+                activeCallSink = sink
+                activeCallSilenceTimer = silenceTimer
                 if (irodoriActive && ttsStore != null) {
                     val speaker = IrodoriCallSpeaker(
                         store = ttsStore,
@@ -1545,6 +1566,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     }
                 }
                 voiceLinkStop?.complete(Unit)
+                if (endedAsActiveCall) {
+                    activeCallSink?.typingActive = false
+                    activeCallSink = null
+                    activeCallSilenceTimer = null
+                }
                 if (currentIrodoriSpeaker === irodoriSpeaker) {
                     currentIrodoriSpeaker = null
                 }
@@ -1928,6 +1954,29 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     private fun joinTextChat(base: String, reply: String): String =
         (if (reply.isBlank()) base else if (base.isBlank()) reply else "$base\n\n$reply").takeLast(2400)
 
+    fun setCallTypingActive(typing: Boolean) {
+        callTypingActive.set(typing)
+        activeCallSink?.typingActive = typing
+        if (typing) {
+            callTypingKeepAliveJob?.cancel()
+            activeCallSilenceTimer?.reply(" ")
+            _state.update { s ->
+                if (s.callPhase != CallPhase.IDLE) s.copy(hangupSeconds = 0) else s
+            }
+            callTypingKeepAliveJob = scope.launch {
+                while (isActive && callTypingActive.get()) {
+                    activeCallSilenceTimer?.reply(" ")
+                    preRollBuffer.muteUntil(SystemClock.elapsedRealtime() + 2_500L)
+                    delay(2_000L)
+                }
+            }
+        } else {
+            callTypingKeepAliveJob?.cancel()
+            callTypingKeepAliveJob = null
+            activeCallSilenceTimer?.reply(" ")
+        }
+    }
+
     fun bargeInCall() {
         currentIrodoriSpeaker?.interruptCurrent()
         if (textChatSessionActive) {
@@ -1952,6 +2001,12 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     fun hangupCall(reason: String = "user_hangup") {
         val wasTextChat = textChatSessionActive
+        callTypingActive.set(false)
+        callTypingKeepAliveJob?.cancel()
+        callTypingKeepAliveJob = null
+        activeCallSink?.typingActive = false
+        activeCallSink = null
+        activeCallSilenceTimer = null
         textChatSessionActive = false
         textChatUsesIrodori = false
         textChatSpeakerFellBack = false
@@ -2152,10 +2207,56 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         ensureLinkLoop()
         ensureTokenRotationLoop()
         ensureAvatarSyncLoop()
+        ensureWeatherLoop()
         if (_state.value.hasMicPermission) {
             ensureAudioLoop()
         }
     }
+
+    private fun ensureWeatherLoop() {
+        if (weatherLoopJob?.isActive == true) return
+        weatherLoopJob = scope.launch {
+            while (isActive) {
+                val ok = fetchWeatherOnce()
+                delay(if (ok) WEATHER_REFRESH_MS else WEATHER_RETRY_MS)
+            }
+        }
+    }
+
+    private suspend fun fetchWeatherOnce(): Boolean = withContext(Dispatchers.IO) {
+        val loc = weatherLocationStore?.load() ?: WeatherLocation.DEFAULT
+        try {
+            val snap = WeatherClient.fetchForecast(loc)
+            _state.update {
+                it.copy(
+                    weather = snap,
+                    weatherLocationName = snap.locationName,
+                )
+            }
+            Log.i(TAG, "Weather updated: ${snap.locationName} ${snap.currentTempC}C (${snap.kind}, slots=${snap.slots.size})")
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Weather fetch failed: ${e.message}")
+            false
+        }
+    }
+
+    fun setWeatherLocation(location: WeatherLocation) {
+        weatherLocationStore?.save(location)
+        val display = location.name.substringBefore(" (").ifBlank { location.name }
+        _state.update { it.copy(weatherLocationName = display, weather = null) }
+        weatherRefreshJob?.cancel()
+        weatherRefreshJob = scope.launch {
+            fetchWeatherOnce()
+        }
+    }
+
+    suspend fun searchWeatherLocations(query: String): List<WeatherLocation> =
+        withContext(Dispatchers.IO) {
+            WeatherClient.searchLocations(query)
+        }
 
     private fun ensureAvatarSyncLoop() {
         if (avatarSyncLoopJob?.isActive == true) return

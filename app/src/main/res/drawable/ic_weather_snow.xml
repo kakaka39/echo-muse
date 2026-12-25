@@ -1,0 +1,28 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Snow cloud -->
+    <path android:pathData="M13.5,30H34.5C38.6,30 42,26.8 42,22.8C42,19.2 39.2,16.2 35.6,15.8C34.4,11.3 30.2,8 25.2,8C19.3,8 14.5,12.6 14.2,18.4C10.6,18.8 8,21.8 8,25.3C8,27.9 10.5,30 13.5,30Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="25"
+                android:startY="8"
+                android:endX="25"
+                android:endY="30">
+                <item android:offset="0" android:color="#FFFFFFFF" />
+                <item android:offset="0.6" android:color="#FFDCE8F7" />
+                <item android:offset="1" android:color="#FFA8BFD8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Soft icy snowflakes -->
+    <path android:pathData="M16.5,36.5m-2.4,0a2.4,2.4 0,1 1,4.8 0a2.4,2.4 0,1 1,-4.8 0" android:fillColor="#FFE0F2FE" />
+    <path android:pathData="M24.5,40.5m-2.6,0a2.6,2.6 0,1 1,5.2 0a2.6,2.6 0,1 1,-5.2 0" android:fillColor="#FFBAE6FD" />
+    <path android:pathData="M32.5,36.2m-2.4,0a2.4,2.4 0,1 1,4.8 0a2.4,2.4 0,1 1,-4.8 0" android:fillColor="#FFE0F2FE" />
+    <path android:pathData="M20.2,33.2m-1.5,0a1.5,1.5 0,1 1,3 0a1.5,1.5 0,1 1,-3 0" android:fillColor="#CCBAE6FD" />
+    <path android:pathData="M29.2,33.5m-1.5,0a1.5,1.5 0,1 1,3 0a1.5,1.5 0,1 1,-3 0" android:fillColor="#CCBAE6FD" />
+</vector>

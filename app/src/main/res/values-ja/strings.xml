@@ -92,7 +92,7 @@
     <string name="call_mode_voice">音声通話</string>
     <string name="call_mode_video_live">映像通話  •  LIVE</string>
     <string name="call_mode_video">映像通話</string>
-    <string name="call_mode_irodori">Irodori 音声</string>
+    <string name="call_mode_irodori">Irodori</string>
     <string name="call_phase_connecting">接続中</string>
     <string name="call_phase_waking">起動しています（通常5〜15秒）</string>
     <string name="call_phase_countdown">あと%1$d秒で終了　話すと続きます</string>
@@ -127,6 +127,16 @@
     <string name="text_chat_user_prefix">あなた: </string>
     <string name="call_phase_text_ready">キーボードから入力できます</string>
     <string name="error_text_chat_disconnected">Muse に接続されていません</string>
+    <string name="weather_loading">天気を取得中…</string>
+    <string name="weather_hi_lo">最高%1$d° / 最低%2$d°</string>
+    <string name="weather_precip">降水%1$d%%</string>
+    <string name="weather_hour_fmt">%1$d時</string>
+    <string name="dialog_weather_title">天気の地域を設定</string>
+    <string name="dialog_weather_hint">都市名を入力（例: 東京、大阪）</string>
+    <string name="dialog_weather_search">検索</string>
+    <string name="dialog_weather_not_found">地域が見つかりませんでした</string>
+    <string name="dialog_weather_error">検索に失敗しました</string>
+    <string name="settings_row_weather">天気の地域</string>
     <string name="settings_row_wake">「Hey Muse」で呼び出す</string>
     <string name="settings_row_sensitivity">Hey Muse の感度</string>
     <string name="settings_sensitivity_low">低</string>

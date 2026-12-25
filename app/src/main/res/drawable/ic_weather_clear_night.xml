@@ -1,0 +1,40 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Subtle night halo -->
+    <path android:pathData="M24,24m-18,0a18,18 0,1 1,36 0a18,18 0,1 1,-36 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="23"
+                android:centerY="24"
+                android:gradientRadius="18">
+                <item android:offset="0" android:color="#40FFE082" />
+                <item android:offset="1" android:color="#00FFE082" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Crescent moon -->
+    <path android:pathData="M28.8,10.5C22.2,11.1 17,16.6 17,23.4C17,30.6 22.8,36.4 30,36.4C32.7,36.4 35.2,35.6 37.3,34.1C34.9,37.7 30.8,40 26.2,40C18.6,40 12.5,33.9 12.5,26.3C12.5,18.4 19.2,11.8 27.2,10.5C27.7,10.4 28.3,10.4 28.8,10.5Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="16"
+                android:startY="11"
+                android:endX="33"
+                android:endY="39">
+                <item android:offset="0" android:color="#FFFFF59D" />
+                <item android:offset="0.55" android:color="#FFFFD54F" />
+                <item android:offset="1" android:color="#FFF59E0B" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Twinkling stars -->
+    <path android:pathData="M34.5,11.5L35.4,13.9L37.8,14.8L35.4,15.7L34.5,18.1L33.6,15.7L31.2,14.8L33.6,13.9Z"
+        android:fillColor="#FFFFF59D" />
+    <path android:pathData="M39.5,21.5L40.1,23L41.6,23.6L40.1,24.2L39.5,25.7L38.9,24.2L37.4,23.6L38.9,23Z"
+        android:fillColor="#CCFFF9C4" />
+</vector>
