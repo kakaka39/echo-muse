@@ -34,6 +34,7 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
@@ -269,6 +270,7 @@ class MainActivity : Activity() {
 
     private lateinit var micState: TextView
     private lateinit var talk: TextView
+    private lateinit var standbyTypeBtn: FrameLayout
     private lateinit var walk: StandbyMotion
     private lateinit var clockTextView: TextView
     private lateinit var dateTextView: TextView
@@ -288,6 +290,7 @@ class MainActivity : Activity() {
     private lateinit var captionTextView: TextView
     private lateinit var jumpLatestBtn: TextView
     private lateinit var bargeInBtn: TextView
+    private lateinit var callTypeBtn: FrameLayout
     private lateinit var callName: TextView
     private lateinit var callMode: TextView
 
@@ -695,8 +698,18 @@ class MainActivity : Activity() {
             maxLines = 1
             setOnClickListener { standbyPrimaryCard.performClick() }
         }
-        panel.place(talk, 40, 372, 438, 74)
-        walk = StandbyMotion(panel, lake, shade, portrait, clock, talk, listOf(gear, standbyNightBtn, brand))
+        standbyTypeBtn = iconRoundButton(R.drawable.ic_keyboard, 30, 37f, getString(R.string.cd_type_message)) {
+            walk.stop()
+            showTextChatInputDialog()
+        }
+        val talkRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(talk, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+            addView(standbyTypeBtn, LinearLayout.LayoutParams(74, 74).apply { marginStart = 12 })
+        }
+        panel.place(talkRow, 40, 372, 438, 74)
+        walk = StandbyMotion(panel, lake, shade, portrait, clock, talkRow, listOf(gear, standbyNightBtn, brand))
     }
 
     private fun buildCallLayout() = FrameLayout(this).apply {
@@ -819,6 +832,10 @@ class MainActivity : Activity() {
             }
         }
         place(bargeInBtn, 484, 382, 190, 64)
+        callTypeBtn = iconRoundButton(R.drawable.ic_keyboard, 28, 32f, getString(R.string.cd_type_message)) {
+            showTextChatInputDialog()
+        }
+        place(callTypeBtn, 686, 382, 68, 64)
         val hangup = label(getString(R.string.call_hangup), 23, true).apply {
             background = roundedBg(0xFFFA686D.toInt(), 32f)
             setTextColor(0xFF240D14.toInt())
@@ -1046,6 +1063,79 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun iconRoundButton(iconRes: Int, iconSizePx: Int, radiusPx: Float, description: String, action: () -> Unit) =
+        FrameLayout(this).apply {
+            background = roundedBg(0x18FFFFFF, radiusPx, 0x38FFFFFF, 1)
+            contentDescription = description
+            isClickable = true
+            isFocusable = true
+            addView(
+                ImageView(context).apply {
+                    setImageResource(iconRes)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                },
+                FrameLayout.LayoutParams(iconSizePx, iconSizePx, Gravity.CENTER),
+            )
+            setOnClickListener { action() }
+        }
+
+    private fun showTextChatInputDialog() {
+        val container = FrameLayout(this).apply {
+            setPadding(dp(16), dp(8), dp(16), dp(2))
+        }
+        var dialog: AlertDialog? = null
+        val input = EditText(this).apply {
+            hint = getString(R.string.dialog_type_hint)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_SEND
+            setSingleLine(true)
+        }
+        fun submit() {
+            val text = input.text.toString().trim()
+            if (text.isEmpty()) return
+            val ok = EchoMuseRuntime.sendTextChatMessage(text)
+            if (ok) {
+                dialog?.dismiss()
+            } else {
+                Toast.makeText(
+                    this@MainActivity,
+                    getString(R.string.error_text_chat_disconnected),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
+                submit()
+                true
+            } else {
+                false
+            }
+        }
+        input.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN && !event.isShiftPressed) {
+                submit()
+                true
+            } else {
+                false
+            }
+        }
+        container.addView(input, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setView(container)
+            .setPositiveButton(getString(R.string.dialog_send), null)
+            .setNegativeButton(getString(R.string.dialog_cancel), null)
+            .create()
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(mint)
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(Color.WHITE)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { submit() }
+        input.requestFocus()
+    }
+
     private fun showIrodoriTtsDialog() {
         val current = EchoMuseRuntime.getIrodoriTtsConfig()
         val container = LinearLayout(this).apply {
@@ -1266,6 +1356,9 @@ class MainActivity : Activity() {
         val blocked = muted && st.errorSeverity == ErrorSeverity.NONE
         standbyPrimaryCard.isEnabled = !blocked
         talk.isEnabled = !blocked
+        val canType = st.isPaired && st.linkConnected
+        standbyTypeBtn.isEnabled = canType
+        standbyTypeBtn.alpha = if (canType) 1f else 0.4f
         val action = when (st.errorSeverity) {
             ErrorSeverity.AUTH_REQUIRED -> getString(R.string.standby_action_repair)
             ErrorSeverity.NETWORK_WARNING -> getString(R.string.standby_action_reconnect)
@@ -1273,7 +1366,7 @@ class MainActivity : Activity() {
         }
         if (talk.text != action) {
             talk.text = action
-            val inset = if (blocked || st.errorSeverity != ErrorSeverity.NONE) 16 else 96
+            val inset = if (blocked || st.errorSeverity != ErrorSeverity.NONE) 16 else 48
             talk.setPadding(inset, 0, inset, 0)
             talk.background = roundedBg(if (blocked) 0x20FFFFFF else mint, 37f)
             talk.setTextColor(if (blocked) Color.WHITE else ink)
@@ -1344,7 +1437,11 @@ class MainActivity : Activity() {
         callHeaderText.text = when (st.callPhase) {
             CallPhase.CONNECTING -> getString(R.string.call_phase_connecting)
             CallPhase.WAKING_VM -> getString(R.string.call_phase_waking)
-            CallPhase.LISTENING -> if (countdown) getString(R.string.call_phase_countdown, st.hangupSeconds) else getString(R.string.call_phase_listening)
+            CallPhase.LISTENING -> when {
+                st.textChatActive -> ""
+                countdown -> getString(R.string.call_phase_countdown, st.hangupSeconds)
+                else -> getString(R.string.call_phase_listening)
+            }
             CallPhase.THINKING -> getString(R.string.call_phase_thinking)
             CallPhase.SPEAKING -> getString(R.string.call_phase_speaking, st.museName)
             CallPhase.IDLE -> ""
@@ -1373,7 +1470,11 @@ class MainActivity : Activity() {
         stageVisualizer.visibility = if (visualize) View.VISIBLE else View.GONE
         if (visualize) stageVisualizer.updateState(st.callPhase, st.micRms)
         val transcript = st.transcriptText.ifBlank {
-            if (st.callPhase == CallPhase.LISTENING) getString(R.string.call_prompt_speak) else ""
+            when {
+                st.callPhase != CallPhase.LISTENING -> ""
+                st.textChatActive -> ""
+                else -> getString(R.string.call_prompt_speak)
+            }
         }
         if (transcript != lastRenderedTranscript) {
             lastRenderedTranscript = transcript

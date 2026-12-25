@@ -3,12 +3,15 @@ package jp.nuits.echomuse.audio
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.MediaDataSource
+import android.media.MediaPlayer
 import android.os.SystemClock
 import android.util.Log
 import jp.nuits.muse.audio.AndroidPcm24kTrack
 import jp.nuits.muse.audio.SoundPlayer
 import jp.nuits.muse.protocol.VoicePcmSink
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,6 +67,20 @@ sealed class IrodoriHealthResult {
 }
 
 private class IrodoriHttpException(val code: Int, message: String) : IOException(message)
+
+private class ByteArrayMediaDataSource(private val data: ByteArray) : MediaDataSource() {
+    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+        if (position < 0L || position >= data.size) return -1
+        val pos = position.toInt()
+        val toRead = size.coerceAtMost(data.size - pos)
+        System.arraycopy(data, pos, buffer, offset, toRead)
+        return toRead
+    }
+
+    override fun getSize(): Long = data.size.toLong()
+
+    override fun close() {}
+}
 
 object IrodoriTtsClient {
     private const val TAG = "IrodoriTtsClient"
@@ -338,6 +355,10 @@ class IrodoriCallSpeaker(
     private var pendingNewResponse: Boolean = false
     @Volatile
     private var totalFramesWritten: Long = 0L
+    @Volatile
+    private var activeMp3Player: MediaPlayer? = null
+    @Volatile
+    private var activeMp3Done: CompletableDeferred<Unit>? = null
     private var audioTrack: AudioTrack? = null
     private var idleFlushJob: Job? = null
     private var fetchJob: Job? = null
@@ -369,7 +390,13 @@ class IrodoriCallSpeaker(
                     if (prepared is PreparedUtterance.PcmStream) prepared.chunks.cancel()
                     continue
                 }
-                playPrepared(prepared)
+                try {
+                    playPrepared(prepared)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "playPrepared error: ${e.message}", e)
+                }
             }
         }
         subtitleJob = scope.launch(Dispatchers.Default) {
@@ -386,6 +413,14 @@ class IrodoriCallSpeaker(
                 delay(SUBTITLE_TICK_MS)
             }
         }
+    }
+
+    fun appendUserLine(line: String) {
+        if (closed.get()) return
+        subtitleSync.appendCommittedLine(line)?.let { subtitle ->
+            onSubtitleTextChanged(subtitle)
+        }
+        pendingNewResponse = true
     }
 
     fun onTranscriptDelta(responseId: String, delta: String) {
@@ -447,6 +482,7 @@ class IrodoriCallSpeaker(
         subtitleSync.onInterrupt()?.let { subtitle ->
             onSubtitleTextChanged(subtitle)
         }
+        stopActiveMp3()
         synchronized(this) {
             try {
                 audioTrack?.pause()
@@ -640,32 +676,69 @@ class IrodoriCallSpeaker(
             when (prepared) {
                 is PreparedUtterance.Mp3Bytes -> {
                     if (cfg.halfDuplexMute) onMicMuteNeeded(15_000L)
-                    val startMs = SystemClock.elapsedRealtime()
-                    val estimatedMs = subtitleSync.beginMp3Segment(
-                        text = prepared.text,
-                        isNewResponse = prepared.isNewResponse,
-                        nowMs = startMs,
-                    )
-                    val mp3Ticker = scope.launch(Dispatchers.Default) {
-                        while (isActive && !closed.get() && !interrupted.get() && !fellBack.get()) {
-                            val elapsed = SystemClock.elapsedRealtime() - startMs
-                            subtitleSync.tickMp3(prepared.text, elapsed, estimatedMs)?.let { subtitle ->
+                    val done = CompletableDeferred<Unit>()
+                    val mp = MediaPlayer().apply {
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build(),
+                        )
+                        setDataSource(ByteArrayMediaDataSource(prepared.bytes))
+                        setOnCompletionListener { done.complete(Unit) }
+                        setOnErrorListener { _, what, extra ->
+                            Log.w(TAG, "MP3 MediaPlayer error what=$what extra=$extra")
+                            done.complete(Unit)
+                            true
+                        }
+                        prepare()
+                    }
+                    val durationMs = mp.duration.toLong().coerceAtLeast(300L)
+                    var started = false
+                    try {
+                        if (closed.get() || interrupted.get() || fellBack.get()) return
+                        subtitleSync.beginMp3Segment(
+                            text = prepared.text,
+                            isNewResponse = prepared.isNewResponse,
+                            nowMs = SystemClock.elapsedRealtime(),
+                        )
+                        synchronized(this) {
+                            activeMp3Player = mp
+                            activeMp3Done = done
+                        }
+                        mp.start()
+                        started = true
+                        while (!done.isCompleted && !closed.get() && !interrupted.get() && !fellBack.get()) {
+                            val posMs = try {
+                                mp.currentPosition.toLong().coerceAtLeast(0L)
+                            } catch (_: Exception) {
+                                0L
+                            }
+                            subtitleSync.tickMp3(prepared.text, posMs, durationMs)?.let { subtitle ->
                                 onSubtitleTextChanged(subtitle)
                             }
                             delay(SUBTITLE_TICK_MS)
                         }
-                    }
-                    try {
-                        mp3PlayerProvider().play(prepared.bytes, 30_000) {}
                     } finally {
-                        mp3Ticker.cancel()
-                        if (!interrupted.get() && !closed.get()) {
-                            val actualMs = SystemClock.elapsedRealtime() - startMs
-                            subtitleSync.finishMp3Segment(prepared.text, actualMs)?.let { subtitle ->
+                        synchronized(this) {
+                            if (activeMp3Player === mp) activeMp3Player = null
+                            if (activeMp3Done === done) activeMp3Done = null
+                        }
+                        done.complete(Unit)
+                        try {
+                            if (started) mp.stop()
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            mp.release()
+                        } catch (_: Exception) {
+                        }
+                        if (started && !interrupted.get() && !closed.get()) {
+                            subtitleSync.finishMp3Segment(prepared.text, durationMs)?.let { subtitle ->
                                 onSubtitleTextChanged(subtitle)
                             }
                         }
-                        if (cfg.halfDuplexMute) onMicMuteNeeded(ECHO_TAIL_GUARD_MS)
+                        if (started && cfg.halfDuplexMute) onMicMuteNeeded(ECHO_TAIL_GUARD_MS)
                     }
                 }
                 is PreparedUtterance.PcmStream -> {
@@ -816,6 +889,28 @@ class IrodoriCallSpeaker(
         }
     }
 
+    private fun stopActiveMp3() {
+        val player: MediaPlayer?
+        val done: CompletableDeferred<Unit>?
+        synchronized(this) {
+            player = activeMp3Player
+            activeMp3Player = null
+            done = activeMp3Done
+            activeMp3Done = null
+        }
+        done?.complete(Unit)
+        if (player != null) {
+            try {
+                player.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                player.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         idleFlushJob?.cancel()
@@ -826,6 +921,7 @@ class IrodoriCallSpeaker(
         drainQueue()
         queue.close()
         readyChannel.close()
+        stopActiveMp3()
         activeConnection.getAndSet(null)?.let { conn ->
             scope.launch(Dispatchers.IO) {
                 try {

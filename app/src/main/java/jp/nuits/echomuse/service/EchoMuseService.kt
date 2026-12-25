@@ -67,6 +67,9 @@ import jp.nuits.muse.protocol.AuthRejectionGate
 import jp.nuits.muse.protocol.AvatarAssets
 import jp.nuits.muse.protocol.AvatarSync
 import jp.nuits.muse.protocol.CallSilenceTimer
+import jp.nuits.muse.protocol.ChatMessage
+import jp.nuits.muse.protocol.ChatReply
+import jp.nuits.muse.protocol.ChatSendState
 import jp.nuits.muse.protocol.Command
 import jp.nuits.muse.protocol.CommandFailure
 import jp.nuits.muse.protocol.CommandSlots
@@ -86,7 +89,9 @@ import jp.nuits.muse.protocol.ServerHosts
 import jp.nuits.muse.protocol.VoiceCallEvent
 import jp.nuits.muse.protocol.VoicePcmSource
 import jp.nuits.muse.protocol.isEndCallAcknowledged
+import jp.nuits.muse.protocol.sendAndWait
 import jp.nuits.muse.protocol.sendChat
+import jp.nuits.muse.protocol.streamTts
 import jp.nuits.muse.rtc.RealtimeVideoCall
 import jp.nuits.muse.rtc.VideoCallEvent
 import jp.nuits.muse.video.AndroidH264SurfaceDecoder
@@ -96,6 +101,7 @@ import jp.nuits.muse.wakeword.WakeWordBacklogException
 import jp.nuits.muse.wakeword.WakeWordDetector
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.Closeable
 import java.io.File
@@ -158,6 +164,7 @@ data class EchoMuseUiState(
     val nightDimEnabled: Boolean = false,
     val videoCallEnabled: Boolean = false,
     val sttChatModeEnabled: Boolean = false,
+    val textChatActive: Boolean = false,
     val irodoriTtsConfigured: Boolean = false,
     val avatarAssets: AvatarAssets = AvatarAssets(),
     val liveVideoActive: Boolean = false,
@@ -236,6 +243,16 @@ object EchoMuseRuntime {
     private var irodoriTtsStore: IrodoriTtsStore? = null
     @Volatile
     private var currentIrodoriSpeaker: IrodoriCallSpeaker? = null
+    @Volatile
+    private var textChatSessionActive: Boolean = false
+    @Volatile
+    private var textChatJob: Job? = null
+    private val textChatSpeakerLock = Any()
+    private val textChatTranscript = StringBuilder()
+    @Volatile
+    private var textChatSpeakerFellBack: Boolean = false
+    @Volatile
+    private var textChatUsesIrodori: Boolean = false
     private var soundPlayer: SoundPlayer? = null
     internal var soundPlayerFactory: () -> SoundPlayer = ::AndroidSoundPlayer
     private var bleServer: AndroidBlePairingServer? = null
@@ -389,7 +406,7 @@ object EchoMuseRuntime {
     private val detectorResetRequested = AtomicBoolean(false)
 
     private val isCallActive: Boolean
-        get() = activeCallGen != 0L
+        get() = activeCallGen != 0L || textChatSessionActive
 
     private fun isCallGenActive(gen: Long): Boolean =
         gen != 0L && activeCallGen == gen
@@ -1606,8 +1623,321 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
+    fun sendTextChatMessage(rawText: String): Boolean {
+        val text = rawText.trim()
+        if (text.isEmpty()) return false
+        val pairing = store?.loadPairing() ?: run {
+            _state.update {
+                it.copy(
+                    errorSeverity = ErrorSeverity.NETWORK_WARNING,
+                    errorMessage = s(R.string.error_text_chat_disconnected, "Not connected to Muse"),
+                )
+            }
+            return false
+        }
+        val control = activeControlLink.get()?.takeIf { it.ownerKey == pairing.pairingId } ?: run {
+            _state.update {
+                it.copy(
+                    errorSeverity = ErrorSeverity.NETWORK_WARNING,
+                    errorMessage = s(R.string.error_text_chat_disconnected, "Not connected to Muse"),
+                )
+            }
+            return false
+        }
+        val session = control.session
+        val state = _state.value
+        val destination = state.chats?.threadId
+        val useIrodori = state.sttChatModeEnabled && irodoriTtsStore?.load()?.isConfigured == true
+
+        var prevClosingCall: Job? = null
+        if (activeCallGen != 0L) {
+            hangupCall("switch_to_text")
+            prevClosingCall = closingCallJob
+        }
+
+        val wasTextChat = textChatSessionActive
+        val modeChanged = wasTextChat && textChatUsesIrodori != useIrodori
+        textChatJob?.cancel()
+        textChatJob = null
+        currentIrodoriSpeaker?.interruptCurrent()
+        closeSoundPlayer()
+
+        if (!wasTextChat || modeChanged) {
+            synchronized(textChatSpeakerLock) {
+                textChatTranscript.setLength(0)
+                textChatSpeakerFellBack = false
+            }
+            currentIrodoriSpeaker?.close()
+            currentIrodoriSpeaker = null
+        }
+
+        textChatSessionActive = true
+        textChatUsesIrodori = useIrodori
+        detectorResetRequested.set(true)
+        wakeDisplayAndBringToFront()
+
+        val baseTranscript: String
+        synchronized(textChatSpeakerLock) {
+            baseTranscript = textChatTranscript.toString()
+        }
+
+        _state.update { s ->
+            s.copy(
+                callPhase = CallPhase.THINKING,
+                textChatActive = true,
+                activeChatName = state.chats?.selected ?: s(R.string.chat_main, "Main"),
+                hangupSeconds = 0,
+                transcriptText = if (useIrodori && currentIrodoriSpeaker != null && !textChatSpeakerFellBack) {
+                    s.transcriptText
+                } else {
+                    baseTranscript.takeLast(2400)
+                },
+                liveVideoActive = false,
+                videoTransport = "",
+                errorSeverity = ErrorSeverity.NONE,
+                errorMessage = "",
+            )
+        }
+
+        textChatJob = scope.launch {
+            try {
+                prevClosingCall?.join()
+                if (!textChatSessionActive) return@launch
+
+                val speaker: IrodoriCallSpeaker? = if (useIrodori) {
+                    val existing = currentIrodoriSpeaker
+                    if (existing != null && !textChatSpeakerFellBack) {
+                        existing
+                    } else {
+                        val ttsStore = irodoriTtsStore
+                        if (ttsStore != null && ttsStore.load().isConfigured) {
+                            textChatSpeakerFellBack = false
+                            IrodoriCallSpeaker(
+                                store = ttsStore,
+                                scope = scope,
+                                mp3PlayerProvider = { obtainSoundPlayer() },
+                                onMicMuteNeeded = {},
+                                onPlaybackActive = { active ->
+                                    _state.update { s ->
+                                        if (!textChatSessionActive || s.callPhase == CallPhase.IDLE) s
+                                        else if (active) s.copy(callPhase = CallPhase.SPEAKING, hangupSeconds = 0)
+                                        else if (s.callPhase == CallPhase.SPEAKING) s.copy(callPhase = CallPhase.LISTENING)
+                                        else s
+                                    }
+                                },
+                                onSubtitleTextChanged = { subtitleText ->
+                                    _state.update { s ->
+                                        if (textChatSessionActive && !textChatSpeakerFellBack && s.callPhase != CallPhase.IDLE) {
+                                            s.copy(transcriptText = subtitleText)
+                                        } else s
+                                    }
+                                },
+                                onFallbackToOfficial = { reason ->
+                                    textChatSpeakerFellBack = true
+                                    val snapshot = synchronized(textChatSpeakerLock) {
+                                        textChatTranscript.toString().takeLast(2400)
+                                    }
+                                    _state.update { s ->
+                                        if (textChatSessionActive) {
+                                            s.copy(
+                                                transcriptText = snapshot,
+                                                errorSeverity = ErrorSeverity.NETWORK_WARNING,
+                                                errorMessage = s(R.string.irodori_fallback_notice, "Irodori TTS unavailable: $reason"),
+                                            )
+                                        } else s
+                                    }
+                                },
+                            ).also { created ->
+                                currentIrodoriSpeaker = created
+                                created.start()
+                                if (baseTranscript.isNotBlank()) {
+                                    created.appendUserLine(baseTranscript)
+                                }
+                            }
+                        } else null
+                    }
+                } else null
+
+                val streamedLens = mutableMapOf<String, Int>()
+                val replyTexts = linkedMapOf<String, String>()
+                val doneIds = mutableSetOf<String>()
+
+                val result = session.sendAndWait(
+                    ChatMessage.Text(text, !useIrodori),
+                    destination,
+                    90_000L,
+                ) { ev ->
+                    if (!textChatSessionActive) return@sendAndWait
+                    if (ev is ChatReply) {
+                        val cleaned = sanitizeDisplayText(ev.text)
+                        val prevLen = streamedLens[ev.messageId] ?: 0
+                        val delta = if (cleaned.length > prevLen) cleaned.substring(prevLen) else ""
+                        streamedLens[ev.messageId] = cleaned.length
+                        if (cleaned.isNotBlank()) {
+                            replyTexts[ev.messageId] = cleaned
+                        }
+                        if (useIrodori && speaker != null && !textChatSpeakerFellBack) {
+                            if (delta.isNotEmpty()) {
+                                speaker.onTranscriptDelta(ev.messageId, delta)
+                            }
+                            if (ev.done && cleaned.isNotBlank() && doneIds.add(ev.messageId)) {
+                                speaker.onTranscriptDone(ev.messageId, cleaned)
+                            }
+                        } else {
+                            val combinedReplies = replyTexts.values.filter { it.isNotBlank() }.joinToString("\n\n")
+                            val display = joinTextChat(baseTranscript, combinedReplies)
+                            _state.update { s ->
+                                if (textChatSessionActive && s.callPhase != CallPhase.IDLE) {
+                                    s.copy(transcriptText = display)
+                                } else s
+                            }
+                        }
+                    }
+                }
+
+                if (!textChatSessionActive) return@launch
+
+                if (result.problem != null || result.sent == ChatSendState.REJECTED) {
+                    val problemMsg = result.problem?.toString()
+                        ?: s(R.string.error_text_chat_disconnected, "Not connected to Muse")
+                    _state.update { s ->
+                        if (textChatSessionActive) {
+                            s.copy(
+                                callPhase = CallPhase.LISTENING,
+                                errorSeverity = ErrorSeverity.NETWORK_WARNING,
+                                errorMessage = problemMsg,
+                            )
+                        } else s
+                    }
+                    return@launch
+                }
+
+                val mergedReplies = linkedMapOf<String, String>()
+                mergedReplies.putAll(replyTexts)
+                for (reply in result.replies) {
+                    val cleaned = sanitizeDisplayText(reply.text)
+                    if (cleaned.isNotBlank()) {
+                        mergedReplies[reply.messageId] = cleaned
+                    }
+                }
+
+                if (useIrodori && speaker != null && !textChatSpeakerFellBack) {
+                    var emittedAny = false
+                    for ((msgId, cleaned) in mergedReplies) {
+                        emittedAny = true
+                        if (doneIds.add(msgId)) {
+                            speaker.onTranscriptDone(msgId, cleaned)
+                        }
+                    }
+                    if (!emittedAny) {
+                        _state.update { s ->
+                            if (textChatSessionActive && s.callPhase == CallPhase.THINKING) {
+                                s.copy(callPhase = CallPhase.LISTENING)
+                            } else s
+                        }
+                    } else {
+                        synchronized(textChatSpeakerLock) {
+                            for (cleaned in mergedReplies.values) {
+                                if (textChatTranscript.isNotEmpty()) textChatTranscript.append("\n\n")
+                                textChatTranscript.append(cleaned)
+                            }
+                        }
+                    }
+                } else {
+                    val finalReplyText = mergedReplies.values.filter { it.isNotBlank() }.joinToString("\n\n")
+                    val committed = synchronized(textChatSpeakerLock) {
+                        if (finalReplyText.isNotEmpty()) {
+                            if (textChatTranscript.isNotEmpty()) textChatTranscript.append("\n\n")
+                            textChatTranscript.append(finalReplyText)
+                        }
+                        textChatTranscript.toString().takeLast(2400)
+                    }
+                    _state.update { s ->
+                        if (textChatSessionActive && s.callPhase != CallPhase.IDLE) {
+                            s.copy(transcriptText = committed)
+                        } else s
+                    }
+
+                    var playedAny = false
+                    for (msgId in mergedReplies.keys) {
+                        if (!textChatSessionActive) break
+                        try {
+                            val mp3Out = ByteArrayOutputStream()
+                            val maxMp3Bytes = 2 * 1024 * 1024
+                            session.streamTts(msgId) { chunk ->
+                                if (mp3Out.size() < maxMp3Bytes) {
+                                    val allow = (maxMp3Bytes - mp3Out.size()).coerceAtMost(chunk.size)
+                                    if (allow > 0) mp3Out.write(chunk, 0, allow)
+                                }
+                            }
+                            val mp3Bytes = mp3Out.toByteArray()
+                            if (mp3Bytes.isNotEmpty() && textChatSessionActive) {
+                                playedAny = true
+                                _state.update { s ->
+                                    if (textChatSessionActive && s.callPhase != CallPhase.IDLE) {
+                                        s.copy(callPhase = CallPhase.SPEAKING)
+                                    } else s
+                                }
+                                try {
+                                    val durationMs = obtainSoundPlayer().play(mp3Bytes, 30_000) {}
+                                    if (durationMs > 0) {
+                                        delay(durationMs.toLong() + 150L)
+                                    }
+                                } finally {
+                                    if (textChatSessionActive) {
+                                        _state.update { s ->
+                                            if (textChatSessionActive && s.callPhase == CallPhase.SPEAKING) {
+                                                s.copy(callPhase = CallPhase.LISTENING)
+                                            } else s
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Text chat streamTts failed for $msgId: ${e.message}")
+                        }
+                    }
+                    if (!playedAny && textChatSessionActive) {
+                        _state.update { s ->
+                            if (textChatSessionActive && s.callPhase != CallPhase.IDLE) {
+                                s.copy(callPhase = CallPhase.LISTENING)
+                            } else s
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Text chat message failed: ${e.message}")
+                _state.update { s ->
+                    if (textChatSessionActive) {
+                        s.copy(
+                            callPhase = CallPhase.LISTENING,
+                            errorSeverity = ErrorSeverity.NETWORK_WARNING,
+                            errorMessage = e.message ?: s(R.string.error_text_chat_disconnected, "Not connected to Muse"),
+                        )
+                    } else s
+                }
+            }
+        }
+        return true
+    }
+
+    private fun joinTextChat(base: String, reply: String): String =
+        (if (reply.isBlank()) base else if (base.isBlank()) reply else "$base\n\n$reply").takeLast(2400)
+
     fun bargeInCall() {
         currentIrodoriSpeaker?.interruptCurrent()
+        if (textChatSessionActive) {
+            closeSoundPlayer()
+            _state.update { s ->
+                if (textChatSessionActive && s.callPhase == CallPhase.SPEAKING) {
+                    s.copy(callPhase = CallPhase.LISTENING)
+                } else s
+            }
+        }
         val voice = currentVoiceCall
         val video = currentVideoCall
         if (voice == null && video == null) return
@@ -1621,12 +1951,21 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     fun hangupCall(reason: String = "user_hangup") {
+        val wasTextChat = textChatSessionActive
+        textChatSessionActive = false
+        textChatUsesIrodori = false
+        textChatSpeakerFellBack = false
+        textChatJob?.cancel()
+        textChatJob = null
+        if (wasTextChat) {
+            closeSoundPlayer()
+        }
         currentIrodoriSpeaker?.close()
         currentIrodoriSpeaker = null
         var jobToCancel: Job? = null
         var voiceToStop: RealtimeVoiceCall? = null
         var videoToStop: RealtimeVideoCall? = null
-        var wasActive = false
+        var wasActive = wasTextChat
         val guardUntil = SystemClock.elapsedRealtime() + POST_HANGUP_GUARD_MS
 
         synchronized(callLock) {
@@ -1651,6 +1990,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         _state.update {
             it.copy(
                 callPhase = CallPhase.IDLE,
+                textChatActive = false,
                 hangupSeconds = 0,
                 micRms = 0,
                 liveVideoActive = false,

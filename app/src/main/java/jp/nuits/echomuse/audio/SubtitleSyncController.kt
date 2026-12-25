@@ -204,6 +204,18 @@ class SubtitleSyncController(
     }
 
     @Synchronized
+    fun appendCommittedLine(line: String): String? {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return null
+        if (committed.isNotEmpty()) {
+            committed.append("\n\n")
+        }
+        committed.append(trimmed)
+        trimCommittedIfHuge()
+        return emitIfChanged("")
+    }
+
+    @Synchronized
     fun hasPendingSegments(): Boolean = segments.isNotEmpty() || mp3ActiveText != null
 
     @Synchronized

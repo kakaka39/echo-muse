@@ -120,6 +120,13 @@
     <string name="dialog_tts_saved">Irodori TTS 設定を保存しました</string>
     <string name="dialog_tts_invalid_url">URL は https:// で始めてください</string>
     <string name="irodori_fallback_notice">Irodori TTS に接続できないため公式音声に切り替えました</string>
+    <string name="cd_type_message">キーボードで入力</string>
+    <string name="dialog_type_title">%1$s にメッセージを送る</string>
+    <string name="dialog_type_hint">メッセージを入力…</string>
+    <string name="dialog_send">送信</string>
+    <string name="text_chat_user_prefix">あなた: </string>
+    <string name="call_phase_text_ready">キーボードから入力できます</string>
+    <string name="error_text_chat_disconnected">Muse に接続されていません</string>
     <string name="settings_row_wake">「Hey Muse」で呼び出す</string>
     <string name="settings_row_sensitivity">Hey Muse の感度</string>
     <string name="settings_sensitivity_low">低</string>

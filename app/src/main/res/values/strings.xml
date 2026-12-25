@@ -121,6 +121,13 @@
     <string name="dialog_tts_saved">Saved Irodori TTS settings</string>
     <string name="dialog_tts_invalid_url">URL must start with https://</string>
     <string name="irodori_fallback_notice">Irodori TTS unavailable — switched to official voice</string>
+    <string name="cd_type_message">Type a message</string>
+    <string name="dialog_type_title">Message to %1$s</string>
+    <string name="dialog_type_hint">Type a message…</string>
+    <string name="dialog_send">Send</string>
+    <string name="text_chat_user_prefix">You: </string>
+    <string name="call_phase_text_ready">Type a message</string>
+    <string name="error_text_chat_disconnected">Not connected to Muse</string>
     <string name="settings_row_wake">Wake with \"Hey Muse\"</string>
     <string name="settings_row_sensitivity">Hey Muse sensitivity</string>
     <string name="settings_sensitivity_low">Low</string>

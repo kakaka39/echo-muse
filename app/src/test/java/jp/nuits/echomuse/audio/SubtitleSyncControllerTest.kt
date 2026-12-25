@@ -130,4 +130,21 @@ class SubtitleSyncControllerTest {
         assertEquals(text, done)
         assertFalse(controller.hasPendingSegments())
     }
+
+    @Test
+    fun `appendCommittedLine inserts paragraph break before next reply segment`() {
+        val controller = SubtitleSyncController(sampleRate = 24_000)
+        val userLine = controller.appendCommittedLine("あなた: こんにちは")
+        assertEquals("あなた: こんにちは", userLine)
+
+        val seg = controller.beginPcmSegment(text = "こんにちは！", isNewResponse = true, startFrame = 0L)
+        controller.finishPcmSegment(seg, endFrame = 20_000L, nowMs = 500L)
+
+        val first = controller.tickPcm(headFrames = 5_000L, nowMs = 600L)
+        assertNotNull(first)
+        assertTrue(first!!.startsWith("あなた: こんにちは\n\n"))
+
+        val done = controller.tickPcm(headFrames = 20_000L, nowMs = 900L)
+        assertEquals("あなた: こんにちは\n\nこんにちは！", done)
+    }
 }
