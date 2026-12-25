@@ -65,6 +65,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import jp.nuits.echomuse.audio.IrodoriHealthResult
+import jp.nuits.echomuse.audio.IrodoriTtsConfig
 import jp.nuits.echomuse.service.CallPhase
 import jp.nuits.echomuse.service.CommandPermissions
 import jp.nuits.echomuse.service.EchoMuseRuntime
@@ -898,6 +900,10 @@ class MainActivity : Activity() {
                 EchoMuseRuntime.setCallMode(video = index == 1, sttChat = index == 2)
             }
         }
+        modes.option(getString(R.string.settings_action_tts)) {
+            overlay.visibility = View.GONE
+            showIrodoriTtsDialog()
+        }
         wakeSwitch = android.widget.Switch(context).apply {
             contentDescription = getString(R.string.cd_wake_listening)
             thumbTintList = android.content.res.ColorStateList(
@@ -1038,6 +1044,134 @@ class MainActivity : Activity() {
             }
             .setNegativeButton(getString(R.string.dialog_cancel), null)
             .show()
+    }
+
+    private fun showIrodoriTtsDialog() {
+        val current = EchoMuseRuntime.getIrodoriTtsConfig()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(10), dp(18), dp(6))
+        }
+        val baseUrlInput = EditText(this).apply {
+            hint = getString(R.string.dialog_tts_base_url_hint)
+            setText(current.baseUrl)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setSingleLine(true)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        }
+        val gistUrlInput = EditText(this).apply {
+            hint = getString(R.string.dialog_tts_gist_url_hint)
+            setText(current.gistRawUrl)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setSingleLine(true)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        }
+        val apiKeyInput = EditText(this).apply {
+            hint = if (current.apiKey.isNotBlank()) {
+                "${getString(R.string.dialog_tts_api_key_hint)} (${current.maskedApiKey()})"
+            } else {
+                getString(R.string.dialog_tts_api_key_hint)
+            }
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setSingleLine(true)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        }
+        var selectedFormat = current.format
+        val formatRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        formatRow.addView(label(getString(R.string.dialog_tts_format_label), 15).apply {
+            setPadding(0, 0, dp(12), 0)
+        })
+        val fmtButtons = mutableListOf<TextView>()
+        fun styleFmtButton(btn: TextView, selected: Boolean) {
+            btn.background = roundedBg(if (selected) mint else 0x12FFFFFF, 24f, if (selected) mint else 0x2BFFFFFF, 1)
+            btn.setTextColor(if (selected) ink else Color.WHITE)
+        }
+        listOf(IrodoriTtsConfig.FORMAT_PCM to "PCM 24kHz", IrodoriTtsConfig.FORMAT_MP3 to "MP3").forEach { (fmt, title) ->
+            val btn = label(title, 15, true).apply {
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                styleFmtButton(this, selectedFormat == fmt)
+                setOnClickListener {
+                    selectedFormat = fmt
+                    fmtButtons.forEachIndexed { idx, b ->
+                        styleFmtButton(b, (if (idx == 0) IrodoriTtsConfig.FORMAT_PCM else IrodoriTtsConfig.FORMAT_MP3) == selectedFormat)
+                    }
+                }
+            }
+            fmtButtons.add(btn)
+            formatRow.addView(btn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(8) })
+        }
+        val statusText = label("", 14).apply {
+            setTextColor(0xFF94A3B8.toInt())
+            setPadding(0, dp(6), 0, 0)
+        }
+        container.addView(baseUrlInput)
+        container.addView(gistUrlInput)
+        container.addView(apiKeyInput)
+        container.addView(formatRow)
+        container.addView(statusText)
+
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(getString(R.string.dialog_tts_title))
+            .setView(container)
+            .setPositiveButton(getString(R.string.dialog_save), null)
+            .setNeutralButton(getString(R.string.dialog_tts_test), null)
+            .setNegativeButton(getString(R.string.dialog_cancel), null)
+            .show()
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val newKey = apiKeyInput.text.toString().trim()
+            val res = EchoMuseRuntime.saveIrodoriTtsConfig(
+                baseUrl = baseUrlInput.text.toString(),
+                gistRawUrl = gistUrlInput.text.toString(),
+                apiKey = if (newKey.isNotEmpty()) newKey else null,
+                format = selectedFormat,
+            )
+            if (res.isSuccess) {
+                Toast.makeText(this, getString(R.string.dialog_tts_saved), Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            } else {
+                statusText.text = res.exceptionOrNull()?.message ?: getString(R.string.dialog_tts_invalid_url)
+                statusText.setTextColor(0xFFFF949A.toInt())
+            }
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            statusText.text = getString(R.string.dialog_tts_testing)
+            statusText.setTextColor(0xFF94A3B8.toInt())
+            val newKey = apiKeyInput.text.toString().trim()
+            val draft = try {
+                IrodoriTtsConfig(
+                    baseUrl = IrodoriTtsConfig.normalizeHttpsUrl(baseUrlInput.text.toString()),
+                    gistRawUrl = IrodoriTtsConfig.normalizeHttpsUrl(gistUrlInput.text.toString()),
+                    apiKey = if (newKey.isNotEmpty()) newKey else current.apiKey,
+                    format = selectedFormat,
+                )
+            } catch (e: Exception) {
+                statusText.text = e.message ?: getString(R.string.dialog_tts_invalid_url)
+                statusText.setTextColor(0xFFFF949A.toInt())
+                return@setOnClickListener
+            }
+            uiScope.launch {
+                val r = EchoMuseRuntime.testIrodoriTtsConnection(draft)
+                when (r) {
+                    is IrodoriHealthResult.Ok -> {
+                        statusText.text = getString(R.string.dialog_tts_test_ok)
+                        statusText.setTextColor(0xFF34D399.toInt())
+                    }
+                    is IrodoriHealthResult.Unauthorized -> {
+                        statusText.text = getString(R.string.dialog_tts_test_401)
+                        statusText.setTextColor(0xFFFF949A.toInt())
+                    }
+                    is IrodoriHealthResult.Error -> {
+                        statusText.text = "Error (${r.code}): ${r.message}"
+                        statusText.setTextColor(0xFFFF949A.toInt())
+                    }
+                }
+            }
+        }
     }
 
     private fun updateClockText() {
@@ -1246,7 +1380,7 @@ class MainActivity : Activity() {
             captionTextView.text = transcript
             if (!userScrolledUp) captionScrollView.post { captionScrollView.fullScroll(View.FOCUS_DOWN) }
         }
-        bargeInBtn.visibility = if (st.callPhase == CallPhase.SPEAKING && !st.sttChatModeEnabled) View.VISIBLE else View.GONE
+        bargeInBtn.visibility = if (st.callPhase == CallPhase.SPEAKING) View.VISIBLE else View.GONE
     }
 
     private fun renderSetup(st: EchoMuseUiState) {
