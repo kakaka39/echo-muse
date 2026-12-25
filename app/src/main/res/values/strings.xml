@@ -93,6 +93,11 @@
     <string name="call_mode_voice">Voice call</string>
     <string name="call_mode_video_live">Video call  •  LIVE</string>
     <string name="call_mode_video">Video call</string>
+    <string name="call_mode_irodori">Irodori Voice</string>
+    <string name="stt_error_unavailable">Speech recognition service is unavailable</string>
+    <string name="stt_error_send_failed">Failed to send message to Muse</string>
+    <string name="stt_waiting_reply">Waiting for reply…</string>
+    <string name="stt_user_prefix">You: </string>
     <string name="call_phase_connecting">Connecting</string>
     <string name="call_phase_waking">Starting up (usually 5–15s)</string>
     <string name="call_phase_countdown">Ending in %1$ds — speak to continue</string>
@@ -106,6 +111,7 @@
     <string name="settings_row_call_mode">Call mode</string>
     <string name="settings_mode_voice">Voice</string>
     <string name="settings_mode_video">Video</string>
+    <string name="settings_mode_irodori">Irodori</string>
     <string name="settings_row_wake">Wake with \"Hey Muse\"</string>
     <string name="settings_row_sensitivity">Hey Muse sensitivity</string>
     <string name="settings_sensitivity_low">Low</string>

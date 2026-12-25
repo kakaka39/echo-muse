@@ -889,9 +889,13 @@ class MainActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
         }
         val modes = row(getString(R.string.settings_row_call_mode), 146)
-        modeButtons = listOf(getString(R.string.settings_mode_voice), getString(R.string.settings_mode_video)).mapIndexed { index, name ->
+        modeButtons = listOf(
+            getString(R.string.settings_mode_voice),
+            getString(R.string.settings_mode_video),
+            getString(R.string.settings_mode_irodori),
+        ).mapIndexed { index, name ->
             modes.option(name) {
-                if (EchoMuseRuntime.state.value.videoCallEnabled != (index == 1)) EchoMuseRuntime.toggleVideoCallMode()
+                EchoMuseRuntime.setCallMode(video = index == 1, sttChat = index == 2)
             }
         }
         wakeSwitch = android.widget.Switch(context).apply {
@@ -1196,6 +1200,7 @@ class MainActivity : Activity() {
     private fun renderCall(st: EchoMuseUiState) {
         callName.text = st.museName
         callMode.text = when {
+            st.sttChatModeEnabled -> getString(R.string.call_mode_irodori)
             !st.videoCallEnabled -> getString(R.string.call_mode_voice)
             st.liveVideoActive -> getString(R.string.call_mode_video_live)
             else -> getString(R.string.call_mode_video)
@@ -1241,7 +1246,7 @@ class MainActivity : Activity() {
             captionTextView.text = transcript
             if (!userScrolledUp) captionScrollView.post { captionScrollView.fullScroll(View.FOCUS_DOWN) }
         }
-        bargeInBtn.visibility = if (st.callPhase == CallPhase.SPEAKING) View.VISIBLE else View.GONE
+        bargeInBtn.visibility = if (st.callPhase == CallPhase.SPEAKING && !st.sttChatModeEnabled) View.VISIBLE else View.GONE
     }
 
     private fun renderSetup(st: EchoMuseUiState) {
@@ -1335,7 +1340,12 @@ class MainActivity : Activity() {
         chatButton.isEnabled = st.isPaired && st.chats != null
         wakeSwitch.isChecked = st.wakeWordEnabled
         sensitivityButtons.forEach { (level, button) -> button.selectOption(level == st.wakeSensitivity) }
-        modeButtons.forEachIndexed { i, button -> button.selectOption((i == 1) == st.videoCallEnabled) }
+        val activeMode = when {
+            st.sttChatModeEnabled -> 2
+            st.videoCallEnabled -> 1
+            else -> 0
+        }
+        modeButtons.forEachIndexed { i, button -> button.selectOption(i == activeMode) }
         tokenStatus.text = if (st.hasSdkToken) getString(R.string.settings_token_registered) else getString(R.string.settings_token_unregistered)
         pairStatus.text = st.bleName + " • " + if (st.isPaired) st.linkStatusText else getString(R.string.settings_pair_disconnected)
     }

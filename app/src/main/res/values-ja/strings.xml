@@ -92,6 +92,11 @@
     <string name="call_mode_voice">音声通話</string>
     <string name="call_mode_video_live">映像通話  •  LIVE</string>
     <string name="call_mode_video">映像通話</string>
+    <string name="call_mode_irodori">Irodori 音声</string>
+    <string name="stt_error_unavailable">音声認識サービスを利用できません</string>
+    <string name="stt_error_send_failed">Muse への送信に失敗しました</string>
+    <string name="stt_waiting_reply">返答を待っています…</string>
+    <string name="stt_user_prefix">あなた: </string>
     <string name="call_phase_connecting">接続中</string>
     <string name="call_phase_waking">起動しています（通常5〜15秒）</string>
     <string name="call_phase_countdown">あと%1$d秒で終了　話すと続きます</string>
@@ -105,6 +110,7 @@
     <string name="settings_row_call_mode">通話モード</string>
     <string name="settings_mode_voice">音声</string>
     <string name="settings_mode_video">映像</string>
+    <string name="settings_mode_irodori">Irodori</string>
     <string name="settings_row_wake">「Hey Muse」で呼び出す</string>
     <string name="settings_row_sensitivity">Hey Muse の感度</string>
     <string name="settings_sensitivity_low">低</string>

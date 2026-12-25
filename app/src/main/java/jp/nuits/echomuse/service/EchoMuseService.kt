@@ -15,10 +15,14 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Log
 import android.view.Surface
 import kotlin.math.roundToInt
@@ -47,6 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import jp.nuits.echomuse.BuildConfig
 import jp.nuits.echomuse.R
 import jp.nuits.echomuse.audio.AndroidMic24kCapture
@@ -151,6 +156,7 @@ data class EchoMuseUiState(
     val pinnedNotice: String = "",
     val nightDimEnabled: Boolean = false,
     val videoCallEnabled: Boolean = false,
+    val sttChatModeEnabled: Boolean = false,
     val avatarAssets: AvatarAssets = AvatarAssets(),
     val liveVideoActive: Boolean = false,
     val liveVideoWidth: Int = 0,
@@ -225,6 +231,18 @@ object EchoMuseRuntime {
     private val soundPlayerLock = Any()
     private val soundInterruptions = AtomicLong()
     private val commandSlots = CommandSlots()
+    private val micSuspendedForStt = AtomicBoolean(false)
+    private val audioRecordActive = AtomicBoolean(false)
+    private val sttLock = Any()
+    @Volatile
+    private var sttTurnJob: Job? = null
+    @Volatile
+    private var activeSpeechRecognizer: SpeechRecognizer? = null
+    @Volatile
+    private var sttSoundStarted: CompletableDeferred<Unit>? = null
+    @Volatile
+    private var sttSoundFinished: CompletableDeferred<Unit>? = null
+    private val isSttTurnActive: Boolean get() = sttTurnJob?.isActive == true
     private var soundPlayer: SoundPlayer? = null
     internal var soundPlayerFactory: () -> SoundPlayer = ::AndroidSoundPlayer
     private var bleServer: AndroidBlePairingServer? = null
@@ -260,10 +278,18 @@ object EchoMuseRuntime {
             }
 
         override suspend fun play(mp3: ByteArray, limitMs: Int, beforeStart: () -> Unit): Int =
-            obtainSoundPlayer().play(mp3, limitMs) {
-                if (isCallActive) throw CommandFailure("interrupted", "Call started")
-                if (isMediaMuted()) throw CommandFailure("muted", "Sound is muted")
-                beforeStart()
+            try {
+                obtainSoundPlayer().play(mp3, limitMs) {
+                    if (isCallActive) throw CommandFailure("interrupted", "Call started")
+                    if (isMediaMuted()) throw CommandFailure("muted", "Sound is muted")
+                    beforeStart()
+                    if (isSttTurnActive) {
+                        _state.update { it.copy(callPhase = CallPhase.SPEAKING) }
+                        sttSoundStarted?.complete(Unit)
+                    }
+                }
+            } finally {
+                sttSoundFinished?.complete(Unit)
             }
     }
 
@@ -409,6 +435,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 storeDir = dir
                 store = GadgetStateStore(dir)
             }
+            val savedStt = ctx.getSharedPreferences("echomuse_prefs", Context.MODE_PRIVATE)
+                .getBoolean("stt_chat_mode", false)
+            if (savedStt) {
+                _state.update { it.copy(sttChatModeEnabled = true, videoCallEnabled = false) }
+            }
         }
         refreshStateFromDisk()
         ensureBackgroundLoops()
@@ -434,7 +465,15 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     fun toggleVideoCallMode() {
-        _state.update { it.copy(videoCallEnabled = !it.videoCallEnabled) }
+        val st = _state.value
+        setCallMode(video = !st.videoCallEnabled, sttChat = false)
+    }
+
+    fun setCallMode(video: Boolean, sttChat: Boolean) {
+        val nextVideo = video && !sttChat
+        _state.update { it.copy(videoCallEnabled = nextVideo, sttChatModeEnabled = sttChat) }
+        appContext?.getSharedPreferences("echomuse_prefs", Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean("stt_chat_mode", sttChat)?.apply()
     }
 
     internal fun attachStoreForTest(
@@ -876,6 +915,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     fun startVoiceCall(threadId: String? = null, fromWakeWord: Boolean = false): Boolean {
         if (threadId != null && threadId.isBlank()) return false
         if (_state.value.suspendedVmId != null) return false
+        if (_state.value.sttChatModeEnabled) {
+            return startSttChatTurn(threadId)
+        }
         val nowElapsed = SystemClock.elapsedRealtime()
         if (nowElapsed < _state.value.postHangupGuardUntilElapsedMs) {
             return false
@@ -1459,7 +1501,272 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
+    private fun destroySpeechRecognizerOnMain(target: SpeechRecognizer? = null) {
+        scope.launch(Dispatchers.Main) {
+            val sr = target ?: activeSpeechRecognizer
+            if (sr != null) {
+                if (sr === activeSpeechRecognizer) activeSpeechRecognizer = null
+                try {
+                    sr.cancel()
+                } catch (_: Exception) {
+                }
+                try {
+                    sr.destroy()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun cancelSttTurn() {
+        val job: Job?
+        val sr: SpeechRecognizer?
+        synchronized(sttLock) {
+            job = sttTurnJob
+            sttTurnJob = null
+            sr = activeSpeechRecognizer
+            activeSpeechRecognizer = null
+            sttSoundStarted?.cancel()
+            sttSoundStarted = null
+            sttSoundFinished?.cancel()
+            sttSoundFinished = null
+        }
+        job?.cancel()
+        if (sr != null) destroySpeechRecognizerOnMain(sr)
+        closeSoundPlayer()
+        micSuspendedForStt.set(false)
+        _state.update {
+            it.copy(
+                callPhase = CallPhase.IDLE,
+                transcriptText = "",
+                hangupSeconds = 0,
+                postHangupGuardUntilElapsedMs = SystemClock.elapsedRealtime() + 1000L,
+            )
+        }
+    }
+
+    private fun startSttChatTurn(threadId: String? = null): Boolean {
+        val ctx = appContext ?: return false
+        if (SystemClock.elapsedRealtime() < _state.value.postHangupGuardUntilElapsedMs) return false
+        val st = store ?: return false
+        val pairing = st.loadPairing()
+        if (pairing == null) {
+            _state.update { it.copy(setupOverrideStep = if (it.hasSdkToken) 2 else 1) }
+            return false
+        }
+        if (!_state.value.hasMicPermission) {
+            _state.update {
+                it.copy(
+                    errorSeverity = ErrorSeverity.NETWORK_WARNING,
+                    errorMessage = s(R.string.error_mic_permission, "Microphone permission is not granted"),
+                )
+            }
+            return false
+        }
+        if (isCallActive || isSttTurnActive) return false
+        val state = _state.value
+        if (state.pairedOwnerKey != pairing.pairingId) return false
+        val session = activeControlLink.get()?.session?.takeIf { it.isReadyAndOpen }
+        if (session == null) {
+            _state.update {
+                it.copy(
+                    errorSeverity = ErrorSeverity.NETWORK_WARNING,
+                    errorMessage = s(R.string.chat_error_disconnected, "Connect to Muse and try again."),
+                )
+            }
+            return false
+        }
+        val destination = threadId ?: state.chats?.threadId
+        closeSoundPlayer()
+        detectorResetRequested.set(true)
+        _state.update {
+            it.copy(
+                callPhase = CallPhase.LISTENING,
+                transcriptText = "",
+                hangupSeconds = 0,
+                errorSeverity = ErrorSeverity.NONE,
+                errorMessage = "",
+            )
+        }
+
+        val job = scope.launch(Dispatchers.Default) {
+            try {
+                // Release AudioRecord cleanly so Google SpeechRecognizer can open the mic.
+                micSuspendedForStt.set(true)
+                var waitedMs = 0L
+                while (audioRecordActive.get() && waitedMs < 800L && isActive) {
+                    delay(25L)
+                    waitedMs += 25L
+                }
+
+                val resultDeferred = CompletableDeferred<Result<String>>()
+                val available = withContext(Dispatchers.Main) {
+                    if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {
+                        false
+                    } else {
+                        val sr = SpeechRecognizer.createSpeechRecognizer(ctx)
+                        synchronized(sttLock) { activeSpeechRecognizer = sr }
+                        sr.setRecognitionListener(object : RecognitionListener {
+                            override fun onReadyForSpeech(params: Bundle?) {}
+                            override fun onBeginningOfSpeech() {}
+                            override fun onRmsChanged(rmsdB: Float) {
+                                val scaled = ((rmsdB + 2f) * 300f).toInt().coerceIn(0, 4000)
+                                _state.update { it.copy(micRms = scaled) }
+                            }
+                            override fun onBufferReceived(buffer: ByteArray?) {}
+                            override fun onEndOfSpeech() {}
+                            override fun onError(error: Int) {
+                                when (error) {
+                                    SpeechRecognizer.ERROR_NO_MATCH,
+                                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                                        resultDeferred.complete(Result.success(""))
+                                    }
+                                    else -> {
+                                        resultDeferred.complete(Result.failure(IllegalStateException("STT error $error")))
+                                    }
+                                }
+                            }
+                            override fun onResults(results: Bundle?) {
+                                val text = results
+                                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                    ?.firstOrNull()
+                                    .orEmpty()
+                                resultDeferred.complete(Result.success(text))
+                            }
+                            override fun onPartialResults(partialResults: Bundle?) {
+                                val partial = partialResults
+                                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                    ?.firstOrNull()
+                                    .orEmpty()
+                                if (partial.isNotBlank()) {
+                                    _state.update { it.copy(transcriptText = partial) }
+                                }
+                            }
+                            override fun onEvent(eventType: Int, params: Bundle?) {}
+                        })
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ja-JP")
+                            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+                        }
+                        sr.startListening(intent)
+                        true
+                    }
+                }
+
+                if (!available) {
+                    _state.update {
+                        it.copy(
+                            errorSeverity = ErrorSeverity.NETWORK_WARNING,
+                            errorMessage = s(R.string.stt_error_unavailable, "Speech recognition service is unavailable"),
+                        )
+                    }
+                    return@launch
+                }
+
+                val sttResult = try {
+                    withTimeoutOrNull(20_000L) { resultDeferred.await() }
+                } finally {
+                    val srToDestroy = synchronized(sttLock) {
+                        activeSpeechRecognizer.also { activeSpeechRecognizer = null }
+                    }
+                    if (srToDestroy != null) {
+                        withContext(Dispatchers.Main) {
+                            try { srToDestroy.stopListening() } catch (_: Exception) {}
+                            try { srToDestroy.destroy() } catch (_: Exception) {}
+                        }
+                    }
+                    micSuspendedForStt.set(false)
+                }
+
+                val spoken = sttResult?.getOrNull()?.trim().orEmpty()
+                if (sttResult != null && sttResult.isFailure) {
+                    Log.w(TAG, "STT failed: ${sttResult.exceptionOrNull()?.message}")
+                    _state.update {
+                        it.copy(
+                            errorSeverity = ErrorSeverity.NETWORK_WARNING,
+                            errorMessage = sttResult.exceptionOrNull()?.message ?: s(R.string.stt_error_unavailable, "Speech recognition failed"),
+                        )
+                    }
+                    return@launch
+                }
+                if (spoken.isBlank()) {
+                    return@launch
+                }
+
+                val startedDeferred = CompletableDeferred<Unit>()
+                val finishedDeferred = CompletableDeferred<Unit>()
+                synchronized(sttLock) {
+                    sttSoundStarted = startedDeferred
+                    sttSoundFinished = finishedDeferred
+                }
+                _state.update {
+                    it.copy(
+                        callPhase = CallPhase.THINKING,
+                        transcriptText = s(R.string.stt_user_prefix, "You: ") + spoken + "\n" +
+                            s(R.string.stt_waiting_reply, "Waiting for reply..."),
+                    )
+                }
+
+                try {
+                    withContext(Dispatchers.IO) {
+                        if (destination != null) {
+                            session.sendChat(spoken, sessionId = destination)
+                        } else {
+                            session.sendChat(spoken)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "STT sendChat failed: ${e.message}")
+                    _state.update {
+                        it.copy(
+                            errorSeverity = ErrorSeverity.NETWORK_WARNING,
+                            errorMessage = s(R.string.stt_error_send_failed, "Failed to send message to Muse"),
+                        )
+                    }
+                    return@launch
+                }
+
+                val started = withTimeoutOrNull(35_000L) { startedDeferred.await() }
+                if (started != null) {
+                    withTimeoutOrNull(40_000L) { finishedDeferred.await() }
+                }
+            } finally {
+                val srToDestroy = synchronized(sttLock) {
+                    activeSpeechRecognizer.also { activeSpeechRecognizer = null }
+                }
+                if (srToDestroy != null) {
+                    destroySpeechRecognizerOnMain(srToDestroy)
+                }
+                micSuspendedForStt.set(false)
+                synchronized(sttLock) {
+                    sttSoundStarted = null
+                    sttSoundFinished = null
+                    if (sttTurnJob === coroutineContext[Job]) sttTurnJob = null
+                }
+                _state.update {
+                    it.copy(
+                        callPhase = CallPhase.IDLE,
+                        transcriptText = "",
+                        hangupSeconds = 0,
+                        postHangupGuardUntilElapsedMs = SystemClock.elapsedRealtime() + 1500L,
+                    )
+                }
+            }
+        }
+        synchronized(sttLock) { sttTurnJob = job }
+        return true
+    }
+
     fun hangupCall(reason: String = "user_hangup") {
+        if (isSttTurnActive) {
+            cancelSttTurn()
+            return
+        }
         var jobToCancel: Job? = null
         var voiceToStop: RealtimeVoiceCall? = null
         var videoToStop: RealtimeVideoCall? = null
@@ -2477,6 +2784,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     delay(2000L)
                     continue
                 }
+                if (micSuspendedForStt.get()) {
+                    _state.update { it.copy(wakeListeningActive = false) }
+                    delay(100L)
+                    continue
+                }
                 var record: AudioRecord? = null
                 var detector: WakeWordDetector? = null
                 try {
@@ -2484,12 +2796,13 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     detector = WakeWordDetector(sensitivity)
                     record = AndroidMic24kCapture().openRecord()
                     record.startRecording()
+                    audioRecordActive.set(true)
 
                     val frameShorts = ShortArray(RealtimeVoiceCall.FRAME_SAMPLES)
                     var zeroFrames = 0
                     var consecutiveReadErrors = 0
 
-                    while (isActive && _state.value.hasMicPermission) {
+                    while (isActive && _state.value.hasMicPermission && !micSuspendedForStt.get()) {
                         var readTotal = 0
                         var readErr = 0
                         while (readTotal < frameShorts.size && isActive) {
@@ -2593,6 +2906,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         record?.release()
                     } catch (_: Exception) {
                     }
+                    audioRecordActive.set(false)
                     try {
                         detector?.close()
                     } catch (_: Exception) {
