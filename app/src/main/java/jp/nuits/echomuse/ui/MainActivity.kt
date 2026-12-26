@@ -78,6 +78,8 @@ import jp.nuits.echomuse.service.EchoMuseService
 import jp.nuits.echomuse.service.EchoMuseUiState
 import jp.nuits.echomuse.service.ErrorSeverity
 import jp.nuits.echomuse.service.MediaAccessService
+import jp.nuits.echomuse.service.NightDimBrightness
+import jp.nuits.echomuse.service.NightDimMode
 import jp.nuits.echomuse.service.ScreenStage
 import jp.nuits.echomuse.service.WeatherKind
 import jp.nuits.echomuse.service.WeatherLocation
@@ -686,7 +688,7 @@ class MainActivity : Activity() {
             openDeckOverlay()
         }
         panel.place(deckBtn, 288, 28, 54, 54)
-        standbyNightBtn = roundButton(R.drawable.ic_moon, getString(R.string.cd_night_mode)) { EchoMuseRuntime.toggleNightDim() }
+        standbyNightBtn = roundButton(R.drawable.ic_moon_auto, getString(R.string.cd_auto_dim)) { EchoMuseRuntime.cycleNightDimMode() }
         panel.place(standbyNightBtn, 356, 28, 54, 54)
         val gear = roundButton(R.drawable.ic_gear, getString(R.string.cd_settings)) {
             walk.stop()
@@ -752,7 +754,7 @@ class MainActivity : Activity() {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
-                weatherSlotViews = List(4) {
+                weatherSlotViews = List(5) {
                     val col = LinearLayout(context).apply {
                         orientation = LinearLayout.VERTICAL
                         gravity = Gravity.CENTER_HORIZONTAL
@@ -1751,7 +1753,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private var lastAppliedDimBrightness: Boolean? = null
+    private var lastAppliedBrightness: Float? = null
     private var lastRenderedStage: ScreenStage? = null
 
     private fun renderState(st: EchoMuseUiState) {
@@ -1771,14 +1773,28 @@ class MainActivity : Activity() {
                 lastLiveVideoH = 0
             }
         }
-        val applyLowBrightness = st.nightDimEnabled && stage != ScreenStage.CALL
-        dimScrimView.visibility = if (applyLowBrightness) View.VISIBLE else View.GONE
-        if (lastAppliedDimBrightness != applyLowBrightness) {
-            lastAppliedDimBrightness = applyLowBrightness
+        val dimStyle = NightDimBrightness.compute(
+            nightActive = st.nightDimEnabled,
+            nightPercent = st.nightDimPercent,
+            inCall = stage == ScreenStage.CALL,
+        )
+        if (dimStyle.scrimAlpha > 0) {
+            dimScrimView.setBackgroundColor(Color.argb(dimStyle.scrimAlpha, 0, 0, 0))
+            dimScrimView.visibility = View.VISIBLE
+        } else {
+            dimScrimView.visibility = View.GONE
+        }
+        if (lastAppliedBrightness != dimStyle.screenBrightness) {
+            lastAppliedBrightness = dimStyle.screenBrightness
             val lp = window.attributes
-            lp.screenBrightness = if (applyLowBrightness) 0.02f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            lp.screenBrightness = if (dimStyle.screenBrightness >= 0f) {
+                dimStyle.screenBrightness
+            } else {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
             window.attributes = lp
         }
+        val applyLowBrightness = st.nightDimEnabled && stage != ScreenStage.CALL
 
         val sig = when {
             st.callPhase == CallPhase.CONNECTING || st.callPhase == CallPhase.WAKING_VM ->
@@ -1831,10 +1847,15 @@ class MainActivity : Activity() {
             micState.icon(if (muted) R.drawable.ic_muted else R.drawable.ic_mic, 25,
                 if (muted) 0xFFFF949A.toInt() else mint)
         }
-        if (standbyNightBtn.tag != st.nightDimEnabled) {
-            standbyNightBtn.tag = st.nightDimEnabled
-            standbyNightBtn.icon(if (st.nightDimEnabled) R.drawable.ic_sun else R.drawable.ic_moon, 26)
-            standbyNightBtn.contentDescription = if (st.nightDimEnabled) getString(R.string.cd_normal_brightness) else getString(R.string.cd_night_mode)
+        if (standbyNightBtn.tag != st.nightDimMode) {
+            standbyNightBtn.tag = st.nightDimMode
+            val (iconRes, cdRes) = when (st.nightDimMode) {
+                NightDimMode.AUTO -> R.drawable.ic_moon_auto to R.string.cd_auto_dim
+                NightDimMode.NIGHT -> R.drawable.ic_moon to R.string.cd_night_mode
+                NightDimMode.DAY -> R.drawable.ic_sun to R.string.cd_normal_brightness
+            }
+            standbyNightBtn.icon(iconRes, 26)
+            standbyNightBtn.contentDescription = getString(cdRes)
         }
         pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
         renderWeather(st)

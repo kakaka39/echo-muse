@@ -11,6 +11,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.net.ConnectivityManager
@@ -163,6 +167,8 @@ data class EchoMuseUiState(
     val hangupSeconds: Int = 0,
     val pinnedNotice: String = "",
     val nightDimEnabled: Boolean = false,
+    val nightDimMode: NightDimMode = NightDimMode.AUTO,
+    val nightDimPercent: Int = 0,
     val videoCallEnabled: Boolean = false,
     val sttChatModeEnabled: Boolean = false,
     val textChatActive: Boolean = false,
@@ -247,6 +253,13 @@ object EchoMuseRuntime {
     private var irodoriTtsStore: IrodoriTtsStore? = null
     private var weatherLocationStore: WeatherLocationStore? = null
     private var deckStore: DeckStore? = null
+    private var lightSensorListener: SensorEventListener? = null
+    private var nightDimTimerJob: Job? = null
+    internal var nightDimController: NightDimController = NightDimController(
+        store = null,
+        sensorAvailable = false,
+        onChanged = ::applyNightDimSnapshot,
+    )
     private var weatherLoopJob: Job? = null
     private var weatherRefreshJob: Job? = null
     @Volatile
@@ -442,6 +455,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Supports `display.card` to pin or clear a short reminder or status note on the ambient clock screen.
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
 - Use `audio.set_volume` for media volume and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
+- Use `display.set_night_mode` (optional: `mode` auto/night/day, `night_percent` 0-100, `dark_lux`, `bright_lux`) to switch auto/night/day or tune night dimming without extra permissions. For "use current room brightness as threshold", read `ambient_lux` via `display.status` and adjust `dark_lux`/`bright_lux`.
 - Use `media.play`, `media.pause`, `media.next`, `media.previous`, and `media.now_playing` for the active Android media player. Use pause for stop requests. These commands cannot launch a player.
 - On permission_required, explain the requested access and ask the user to allow it and return to Echo Muse. On permission_pending, wait for the user. Do not repeat the command or claim success. The device retries once on return and displays the result locally."""
 
@@ -463,6 +477,41 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             if (deckStore == null) {
                 deckStore = DeckStore(ctx)
             }
+            if (lightSensorListener == null) {
+                val sensorManager = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+                val lightSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_LIGHT)
+                val nightStore = NightDimStore(File(storeDir ?: File(ctx.filesDir, "musegadget"), "night-dim.json"))
+                nightDimController = NightDimController(
+                    store = nightStore,
+                    sensorAvailable = lightSensor != null,
+                    nowMs = { SystemClock.elapsedRealtime() },
+                    scheduleTimer = { delayMs, action ->
+                        nightDimTimerJob?.cancel()
+                        nightDimTimerJob = scope.launch {
+                            delay(delayMs)
+                            action()
+                        }
+                    },
+                    cancelTimer = {
+                        nightDimTimerJob?.cancel()
+                        nightDimTimerJob = null
+                    },
+                    onChanged = ::applyNightDimSnapshot,
+                )
+                if (sensorManager != null && lightSensor != null) {
+                    val listener = object : SensorEventListener {
+                        override fun onSensorChanged(event: SensorEvent?) {
+                            val value = event?.values?.firstOrNull() ?: return
+                            nightDimController.onSensorReading(value)
+                        }
+
+                        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+                    }
+                    sensorManager.registerListener(listener, lightSensor, SensorManager.SENSOR_DELAY_NORMAL)
+                    lightSensorListener = listener
+                }
+            }
+            val nightSnap = nightDimController.snapshot()
             val savedStt = ctx.getSharedPreferences("echomuse_prefs", Context.MODE_PRIVATE)
                 .getBoolean("stt_chat_mode", false)
             val ttsConfigured = irodoriTtsStore?.load()?.isConfigured == true
@@ -475,6 +524,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     irodoriTtsConfigured = ttsConfigured,
                     weatherLocationName = weatherLoc.name.substringBefore(" (").ifBlank { weatherLoc.name },
                     deckConfigured = isDeckConfigured,
+                    nightDimMode = nightSnap.config.mode,
+                    nightDimEnabled = nightSnap.nightActive,
+                    nightDimPercent = nightSnap.config.nightPercent,
                 )
             }
         }
@@ -733,8 +785,36 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         restartAudioLoop()
     }
 
+    private fun applyNightDimSnapshot(snap: NightDimSnapshot) {
+        _state.update {
+            it.copy(
+                nightDimMode = snap.config.mode,
+                nightDimEnabled = snap.nightActive,
+                nightDimPercent = snap.config.nightPercent,
+            )
+        }
+    }
+
+    fun cycleNightDimMode(): NightDimSnapshot = nightDimController.cycleMode()
+
     fun toggleNightDim() {
-        _state.update { it.copy(nightDimEnabled = !it.nightDimEnabled) }
+        cycleNightDimMode()
+    }
+
+    internal fun resetNightDimForTest(
+        store: NightDimStore? = null,
+        sensorAvailable: Boolean = false,
+        nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    ) {
+        nightDimTimerJob?.cancel()
+        nightDimTimerJob = null
+        nightDimController = NightDimController(
+            store = store,
+            sensorAvailable = sensorAvailable,
+            nowMs = nowMs,
+            onChanged = ::applyNightDimSnapshot,
+        )
+        applyNightDimSnapshot(nightDimController.snapshot())
     }
 
     fun startBlePairing(timeoutSec: Int = 600, force: Boolean = false) {
@@ -3089,6 +3169,20 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 description = "Set manual system brightness. Zero means minimum, not screen off. Night dim still overrides brightness outside calls.",
                 required = percentParam,
             ) { params -> invokeGuarded("display.set_brightness", params) },
+            Command(
+                name = "display.status",
+                description = "Get current display night mode (auto/night/day), whether night dimming is active, ambient_lux, night_percent, dark_lux, and bright_lux.",
+            ) { params -> invokeGuarded("display.status", params) },
+            Command(
+                name = "display.set_night_mode",
+                description = "Update auto/night/day dimming mode, night_percent (0-100), dark_lux (>=0), or bright_lux (1-10000, dark_lux < bright_lux). No extra Android permissions required.",
+                optional = mapOf(
+                    "mode" to Parameter(JsonType.STRING, "Dimming mode: auto, night, or day."),
+                    "night_percent" to Parameter(JsonType.INTEGER, "Night standby brightness percentage from 0 to 100."),
+                    "dark_lux" to Parameter(JsonType.INTEGER, "Lux threshold at or below which auto mode dims (>= 0)."),
+                    "bright_lux" to Parameter(JsonType.INTEGER, "Lux threshold at or above which auto mode brightens (1 to 10000, > dark_lux)."),
+                ),
+            ) { params -> invokeGuarded("display.set_night_mode", params) },
         ) + chatCommands(session, ownerKey) + MediaControls.descriptions.map { (name, description) ->
             Command(name = name, description = description) { params -> invokeGuarded(name, params) }
         }
@@ -3158,10 +3252,25 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     if (!Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, level) ||
                         !Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
                     ) throw CommandFailure("failed", "could not set manual brightness")
+                    val nightSnap = nightDimController.snapshot()
                     payload.put("percent", value.toInt()).put("level", level)
                         .put("night_dim_enabled", _state.value.nightDimEnabled)
+                        .put("mode", nightSnap.config.mode.wireName)
+                        .put("night_active", nightSnap.nightActive)
                 }
                 payload
+            }
+            "display.status" -> {
+                if (ownerKey == null || store?.matchesPairing(ownerKey) != true) {
+                    throw CommandFailure("unpaired", "unpaired")
+                }
+                nightDimController.snapshot().toJson()
+            }
+            "display.set_night_mode" -> {
+                if (ownerKey == null || store?.matchesPairing(ownerKey) != true) {
+                    throw CommandFailure("unpaired", "unpaired")
+                }
+                nightDimController.updateFromCommand(params).toJson()
             }
             "echomuse.health" -> {
                 val rt = Runtime.getRuntime()

@@ -21,7 +21,7 @@ class WeatherServiceTest {
     }
 
     @Test
-    fun `parseForecastJson selects next 4 three-hour slots across midnight`() {
+    fun `parseForecastJson selects next 5 three-hour slots across midnight`() {
         val json = """
             {
               "current": { "temperature_2m": 11.6, "weather_code": 2, "is_day": 0 },
@@ -45,12 +45,15 @@ class WeatherServiceTest {
                   "2026-12-26T06:00",
                   "2026-12-26T07:00",
                   "2026-12-26T08:00",
-                  "2026-12-26T09:00"
+                  "2026-12-26T09:00",
+                  "2026-12-26T10:00",
+                  "2026-12-26T11:00",
+                  "2026-12-26T12:00"
                 ],
-                "temperature_2m": [11, 10.4, 9.8, 9.1, 8.2, 7.8, 7.1, 6.6, 6.2, 6.0, 6.4, 7.5, 9.1, 11.2],
-                "precipitation_probability": [10, 15, 20, 25, 30, 35, 40, 50, null, 20, 10, 5, 0, 0],
-                "weather_code": [2, 3, 3, 3, 61, 61, 3, 3, 3, 2, 1, 0, 0, 0],
-                "is_day": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1]
+                "temperature_2m": [11, 10.4, 9.8, 9.1, 8.2, 7.8, 7.1, 6.6, 6.2, 6.0, 6.4, 7.5, 9.1, 11.2, 12.1, 13.0, 13.8],
+                "precipitation_probability": [10, 15, 20, 25, 30, 35, 40, 50, null, 20, 10, 5, 0, 0, 0, 5, 15],
+                "weather_code": [2, 3, 3, 3, 61, 61, 3, 3, 3, 2, 1, 0, 0, 0, 0, 1, 2],
+                "is_day": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]
               }
             }
         """.trimIndent()
@@ -64,13 +67,19 @@ class WeatherServiceTest {
         assertEquals(30, snap.precipProb)
         assertEquals(WeatherKind.PARTLY_CLOUDY, snap.kind)
         assertEquals(false, snap.isDay)
-        assertEquals(4, snap.slots.size)
-        assertEquals(listOf(0, 3, 6, 9), snap.slots.map { it.hour })
-        assertEquals(listOf(8, 7, 6, 11), snap.slots.map { it.tempC })
-        assertEquals(listOf(30, 50, 10, 0), snap.slots.map { it.precipProb })
-        assertEquals(listOf(false, false, false, true), snap.slots.map { it.isDay })
+        assertEquals(5, snap.slots.size)
+        assertEquals(listOf(0, 3, 6, 9, 12), snap.slots.map { it.hour })
+        assertEquals(listOf(8, 7, 6, 11, 14), snap.slots.map { it.tempC })
+        assertEquals(listOf(30, 50, 10, 0, 15), snap.slots.map { it.precipProb })
+        assertEquals(listOf(false, false, false, true, true), snap.slots.map { it.isDay })
         assertEquals(
-            listOf(WeatherKind.RAIN, WeatherKind.CLOUDY, WeatherKind.PARTLY_CLOUDY, WeatherKind.CLEAR),
+            listOf(
+                WeatherKind.RAIN,
+                WeatherKind.CLOUDY,
+                WeatherKind.PARTLY_CLOUDY,
+                WeatherKind.CLEAR,
+                WeatherKind.PARTLY_CLOUDY,
+            ),
             snap.slots.map { it.kind },
         )
     }

@@ -78,7 +78,7 @@ class WeatherLocationStore(context: Context) {
 object WeatherClient {
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 10_000
-    private const val SLOT_COUNT = 4
+    private const val SLOT_COUNT = 5
     private const val SLOT_STEP_HOURS = 3
     private val HOURLY_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm")
 
