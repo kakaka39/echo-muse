@@ -75,7 +75,7 @@ internal class StandbyMotion(
             clock.move(442 * x, -104 * lift, 1 - .48f * lift, -3 * hop)
             talk?.move(442 * x, 35 * lift, 1 - .4f * lift, 0f)
             order.forEachIndexed { i, icon ->
-                val u = ((t - .045f * i) / .91f).coerceIn(0f, 1f)
+                val u = iconProgress(t, i, order.size)
                 icon.move(442 * (if (left) u else 1 - u), -14 * lift + 5 * hop,
                     1 - .2f * lift, 6 * hop)
             }
@@ -89,5 +89,14 @@ internal class StandbyMotion(
         scaleX = scale
         scaleY = scale
         rotation = angle
+    }
+
+    companion object {
+        private const val ICON_STAGGER = 0.045f
+
+        internal fun iconProgress(t: Float, index: Int, count: Int): Float {
+            val span = (1f - ICON_STAGGER * (count - 1).coerceAtLeast(0)).coerceAtLeast(0.5f)
+            return ((t - ICON_STAGGER * index) / span).coerceIn(0f, 1f)
+        }
     }
 }
