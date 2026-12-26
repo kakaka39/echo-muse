@@ -912,6 +912,20 @@ class IrodoriCallSpeaker(
         }
     }
 
+    /**
+     * Signals that no more utterances will be queued and suspends until all queued
+     * synthesis, audio playback, and PCM subtitle tail playback have completed.
+     */
+    suspend fun finishAndAwaitPlayback() {
+        idleFlushJob?.cancel()
+        queue.close()
+        fetchJob?.join()
+        playJob?.join()
+        while (!closed.get() && !fellBack.get() && subtitleSync.hasPendingSegments()) {
+            delay(50L)
+        }
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         idleFlushJob?.cancel()

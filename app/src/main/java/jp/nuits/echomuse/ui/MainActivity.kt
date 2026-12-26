@@ -1762,6 +1762,9 @@ class MainActivity : Activity() {
             applyImmersiveFullscreen()
             if (stage == ScreenStage.CALL) {
                 settingsOverlay.visibility = View.GONE
+                if (::deckOverlay.isInitialized && deckOverlay.visibility == View.VISIBLE) {
+                    closeDeckOverlay()
+                }
                 userScrolledUp = false
                 jumpLatestBtn.visibility = View.GONE
                 lastLiveVideoW = 0

@@ -47,6 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import jp.nuits.echomuse.BuildConfig
 import jp.nuits.echomuse.R
 import jp.nuits.echomuse.audio.AndroidMic24kCapture
@@ -437,6 +438,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Example request "Use a side chat called Living Room from next time" means select Living Room for future calls. If missing, follow the creation steps above. Report success only from the result. Never retry a failed creation automatically.
 - Changing the destination keeps the live call in its original chat. Tell the user to end the call and say "Hey Muse" or tap to start the next one. The selection persists. History is not copied.
 - Supports `echomuse.health` to inspect `sdk_version`, uptime, memory, and wake-word status.
+- Supports `echomuse.speak` to open the Echo Show 5 call screen, read a text reply aloud with synchronized captions via Irodori TTS, and automatically return to standby when finished. Use it when asked to reply aloud on Echo Show 5 from a chat.
 - Supports `display.card` to pin or clear a short reminder or status note on the ambient clock screen.
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
 - Use `audio.set_volume` for media volume and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
@@ -1981,6 +1983,113 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     private fun joinTextChat(base: String, reply: String): String =
         (if (reply.isBlank()) base else if (base.isBlank()) reply else "$base\n\n$reply").takeLast(2400)
 
+    internal fun speakFromCommand(rawText: String, ownerKey: String? = null): JSONObject {
+        val st = store
+        if (ownerKey != null && st != null && !st.matchesPairing(ownerKey)) {
+            throw CommandFailure("unpaired", "unpaired")
+        }
+        val text = sanitizeDisplayText(rawText).trim()
+        if (text.isEmpty()) {
+            throw CommandFailure("invalid_params", "text must not be empty")
+        }
+        val ttsStore = irodoriTtsStore
+        if (ttsStore == null || !ttsStore.load().isConfigured) {
+            throw CommandFailure("unavailable", "Irodori TTS is not configured on Echo Muse")
+        }
+        if (activeCallGen != 0L) {
+            throw CommandFailure("busy", "A voice call is currently active on Echo Muse")
+        }
+
+        textChatJob?.cancel()
+        textChatJob = null
+        currentIrodoriSpeaker?.close()
+        currentIrodoriSpeaker = null
+        closeSoundPlayer()
+
+        synchronized(textChatSpeakerLock) {
+            textChatTranscript.setLength(0)
+            textChatTranscript.append(text)
+            textChatSpeakerFellBack = false
+        }
+        textChatSessionActive = true
+        textChatUsesIrodori = true
+        detectorResetRequested.set(true)
+        wakeDisplayAndBringToFront()
+
+        _state.update { s ->
+            s.copy(
+                callPhase = CallPhase.THINKING,
+                textChatActive = true,
+                activeChatName = s.chats?.selected ?: s(R.string.chat_main, "Main"),
+                hangupSeconds = 0,
+                transcriptText = "",
+                liveVideoActive = false,
+                videoTransport = "",
+                errorSeverity = ErrorSeverity.NONE,
+                errorMessage = "",
+            )
+        }
+
+        textChatJob = scope.launch {
+            var speaker: IrodoriCallSpeaker? = null
+            try {
+                val created = IrodoriCallSpeaker(
+                    store = ttsStore,
+                    scope = scope,
+                    mp3PlayerProvider = { obtainSoundPlayer() },
+                    onMicMuteNeeded = {},
+                    onPlaybackActive = { active ->
+                        _state.update { stState ->
+                            if (!textChatSessionActive || stState.callPhase == CallPhase.IDLE) stState
+                            else if (active) stState.copy(callPhase = CallPhase.SPEAKING, hangupSeconds = 0)
+                            else if (stState.callPhase == CallPhase.SPEAKING) stState.copy(callPhase = CallPhase.LISTENING)
+                            else stState
+                        }
+                    },
+                    onSubtitleTextChanged = { subtitleText ->
+                        _state.update { stState ->
+                            if (textChatSessionActive && !textChatSpeakerFellBack && stState.callPhase != CallPhase.IDLE) {
+                                stState.copy(transcriptText = subtitleText)
+                            } else stState
+                        }
+                    },
+                    onFallbackToOfficial = { reason ->
+                        textChatSpeakerFellBack = true
+                        _state.update { stState ->
+                            if (textChatSessionActive) {
+                                stState.copy(
+                                    transcriptText = text.takeLast(2400),
+                                    errorSeverity = ErrorSeverity.NETWORK_WARNING,
+                                    errorMessage = s(R.string.irodori_fallback_notice, "Irodori TTS unavailable: $reason"),
+                                )
+                            } else stState
+                        }
+                    },
+                )
+                speaker = created
+                currentIrodoriSpeaker = created
+                created.start()
+                created.onTranscriptDone("cmd_${SystemClock.elapsedRealtime()}", text)
+
+                withTimeoutOrNull(180_000L) {
+                    created.finishAndAwaitPlayback()
+                }
+                delay(if (textChatSpeakerFellBack) 2_500L else 1_200L)
+                if (textChatSessionActive && !callTypingActive.get() && currentIrodoriSpeaker === speaker) {
+                    hangupCall("speak_finished")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "echomuse.speak failed: ${e.message}")
+                if (textChatSessionActive && !callTypingActive.get() && currentIrodoriSpeaker === speaker) {
+                    hangupCall("speak_error")
+                }
+            }
+        }
+        return JSONObject().put("status", "speaking").put("length", text.length)
+    }
+
     fun setCallTypingActive(typing: Boolean) {
         callTypingActive.set(typing)
         activeCallSink?.typingActive = typing
@@ -2957,6 +3066,13 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 description = "Report muse-gadget-android sdk_version, uptime, JVM memory usage, and Hey Muse wake-word status on Echo Show 5.",
             ) { params -> invokeGuarded("echomuse.health", params) },
             Command(
+                name = "echomuse.speak",
+                description = "Speak a text reply aloud on Echo Show 5 using the call screen with synchronized captions via Irodori TTS, then automatically return to the standby screen when finished.",
+                required = mapOf(
+                    "text" to Parameter(JsonType.STRING, "Reply text to speak aloud and show as synchronized captions on Echo Show 5."),
+                ),
+            ) { params -> invokeGuarded("echomuse.speak", params) },
+            Command(
                 name = "display.card",
                 description = "Show or clear a short text note on the Echo Show 5 ambient standby display.",
                 required = mapOf(
@@ -3058,6 +3174,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     .put("wake_listening_active", s.wakeListeningActive)
                     .put("hardware_mic_muted", s.hardwareMicMuted)
             }
+            "echomuse.speak" -> speakFromCommand(params.optString("text", ""), ownerKey)
             "display.card" -> {
                 val st = store
                 if (ownerKey != null && st != null && !st.matchesPairing(ownerKey)) {

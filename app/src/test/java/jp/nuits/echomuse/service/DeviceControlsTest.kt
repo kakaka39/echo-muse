@@ -50,6 +50,7 @@ class DeviceControlsTest {
         val guide = requireNotNull(description.guide)
         assertTrue(guide.toByteArray(Charsets.UTF_8).size in 1..4096)
         assertTrue(guide.contains("echomuse.health"))
+        assertTrue(guide.contains("echomuse.speak"))
         assertTrue(guide.contains("sdk_version"))
         assertTrue(guide.contains("sound.play"))
 
@@ -59,6 +60,7 @@ class DeviceControlsTest {
                 "chat.create", "chat.list", "chat.switch", "chat.current",
                 "sound.play",
                 "echomuse.health",
+                "echomuse.speak",
                 "display.card",
                 "audio.set_volume",
                 "display.set_brightness",
@@ -203,5 +205,17 @@ class DeviceControlsTest {
             EchoMuseRuntime.closeSoundPlayer()
             EchoMuseRuntime.soundPlayerFactory = ::AndroidSoundPlayer
         }
+    }
+
+    @Test fun speakCommandValidatesTextAndTtsConfig() {
+        val emptyFailure = expectFailure {
+            EchoMuseRuntime.executeDeviceCommand("echomuse.speak", JSONObject().put("text", "   "))
+        }
+        assertEquals("invalid_params", emptyFailure.code)
+
+        val unconfiguredFailure = expectFailure {
+            EchoMuseRuntime.executeDeviceCommand("echomuse.speak", JSONObject().put("text", "こんにちは"))
+        }
+        assertEquals("unavailable", unconfiguredFailure.code)
     }
 }
