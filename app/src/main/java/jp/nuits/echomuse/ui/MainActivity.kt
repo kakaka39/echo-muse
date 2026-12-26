@@ -70,6 +70,9 @@ import jp.nuits.echomuse.audio.IrodoriHealthResult
 import jp.nuits.echomuse.audio.IrodoriTtsConfig
 import jp.nuits.echomuse.service.CallPhase
 import jp.nuits.echomuse.service.CommandPermissions
+import jp.nuits.echomuse.service.DeckAction
+import jp.nuits.echomuse.service.DeckConfig
+import jp.nuits.echomuse.service.DeckResult
 import jp.nuits.echomuse.service.EchoMuseRuntime
 import jp.nuits.echomuse.service.EchoMuseService
 import jp.nuits.echomuse.service.EchoMuseUiState
@@ -269,6 +272,12 @@ class MainActivity : Activity() {
     private lateinit var callContainer: FrameLayout
     private lateinit var setupContainer: FrameLayout
     private lateinit var settingsOverlay: FrameLayout
+    private lateinit var deckOverlay: FrameLayout
+    private lateinit var deckContentLayer: FrameLayout
+    private lateinit var deckStatusText: TextView
+    private var deckLastTouchMs = 0L
+    private var deckNextShiftMs = 0L
+    private var deckShiftIndex = 0
 
     private lateinit var micState: TextView
     private lateinit var walk: StandbyMotion
@@ -330,6 +339,7 @@ class MainActivity : Activity() {
     private lateinit var tokenStatus: TextView
     private lateinit var pairStatus: TextView
     private lateinit var weatherLocationStatus: TextView
+    private lateinit var deckStatus: TextView
     private lateinit var wakeSwitch: android.widget.Switch
     private lateinit var chatButton: TextView
     private lateinit var chatLabel: TextView
@@ -344,6 +354,9 @@ class MainActivity : Activity() {
     companion object {
         private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
         private const val REQ_PERMISSIONS = 2001
+        private const val DECK_IDLE_TIMEOUT_MS = 25L * 60_000L
+        private const val DECK_SHIFT_INTERVAL_MS = 30_000L
+        private val DECK_SHIFTS = listOf(4f to -3f, -3f to 4f, 3f to 3f, -4f to -4f)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -366,8 +379,11 @@ class MainActivity : Activity() {
         clockJob = uiScope.launch {
             while (isActive) {
                 updateClockText()
-                walk.tick(standbyContainer.isShown && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE,
+                walk.tick(standbyContainer.isShown && hasWindowFocus() &&
+                    settingsOverlay.visibility != View.VISIBLE &&
+                    deckOverlay.visibility != View.VISIBLE,
                     EchoMuseRuntime.state.value.nightDimEnabled)
+                tickDeckProtection()
                 delay(1000L)
             }
         }
@@ -459,6 +475,10 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (::deckOverlay.isInitialized && deckOverlay.visibility == View.VISIBLE) {
+            closeDeckOverlay()
+            return
+        }
         if (::settingsOverlay.isInitialized && settingsOverlay.visibility == View.VISIBLE) {
             settingsOverlay.visibility = View.GONE
             return
@@ -543,6 +563,7 @@ class MainActivity : Activity() {
         setupContainer = buildSetupLayout()
         suspendedPanel = buildSuspendedLayout()
         settingsOverlay = buildSettingsOverlay()
+        deckOverlay = buildDeckOverlay()
 
         perimeterView = PerimeterFrameView(this)
         dimScrimView = View(this).apply {
@@ -556,6 +577,7 @@ class MainActivity : Activity() {
         rootFrame.addView(setupContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(suspendedPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(settingsOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        rootFrame.addView(deckOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(perimeterView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(dimScrimView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
@@ -647,7 +669,7 @@ class MainActivity : Activity() {
             chatLabel = label(getString(R.string.app_name), 24, true).apply {
                 icon(R.drawable.ic_wave, 34, mint)
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                maxWidth = 248
+                maxWidth = 185
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
@@ -659,7 +681,11 @@ class MainActivity : Activity() {
             }
             addView(micState)
         }
-        panel.place(brand, 40, 28, 310, 54)
+        panel.place(brand, 40, 28, 240, 54)
+        val deckBtn = roundButton(R.drawable.ic_deck, getString(R.string.cd_deck)) {
+            openDeckOverlay()
+        }
+        panel.place(deckBtn, 288, 28, 54, 54)
         standbyNightBtn = roundButton(R.drawable.ic_moon, getString(R.string.cd_night_mode)) { EchoMuseRuntime.toggleNightDim() }
         panel.place(standbyNightBtn, 356, 28, 54, 54)
         val gear = roundButton(R.drawable.ic_gear, getString(R.string.cd_settings)) {
@@ -777,7 +803,7 @@ class MainActivity : Activity() {
             setPadding(44, 0, 44, 0)
         }
         standbyPrimaryCard.addView(standbyPrimaryTitle, MATCH_PARENT, MATCH_PARENT)
-        walk = StandbyMotion(panel, lake, shade, portrait, clock, null, listOf(gear, standbyNightBtn, brand))
+        walk = StandbyMotion(panel, lake, shade, portrait, clock, null, listOf(gear, standbyNightBtn, deckBtn, brand))
     }
 
     private fun buildCallLayout() = FrameLayout(this).apply {
@@ -1009,6 +1035,13 @@ class MainActivity : Activity() {
             overlay.visibility = View.GONE
             showWeatherLocationDialog()
         }
+        val deck = row(getString(R.string.settings_row_deck))
+        deckStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
+        deck.addView(deckStatus)
+        deck.option(getString(R.string.deck_settings)) {
+            overlay.visibility = View.GONE
+            showDeckConfigDialog()
+        }
         wakeSwitch = android.widget.Switch(context).apply {
             contentDescription = getString(R.string.cd_wake_listening)
             thumbTintList = android.content.res.ColorStateList(
@@ -1038,6 +1071,222 @@ class MainActivity : Activity() {
         token.option(getString(R.string.settings_action_change)) {
             overlay.visibility = View.GONE
             showTokenInputDialog()
+        }
+    }
+
+    private fun buildDeckOverlay() = object : FrameLayout(this) {
+        override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                deckLastTouchMs = SystemClock.uptimeMillis()
+            }
+            return super.dispatchTouchEvent(ev)
+        }
+    }.apply {
+        setBackgroundColor(0xFF08090B.toInt())
+        visibility = View.GONE
+        isClickable = true
+
+        deckContentLayer = FrameLayout(context)
+        addView(deckContentLayer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        // 5x3 flat matte icon-only Stream Deck grid (132x132, centered on 960x480)
+        val cols = 5
+        val rows = 3
+        val keySize = 132
+        val gap = 18
+        val startX = 114
+        val startY = 24
+        val actions = DeckAction.entries
+
+        for (idx in 0 until cols * rows) {
+            val col = idx % cols
+            val row = idx / cols
+            val x = startX + col * (keySize + gap)
+            val y = startY + row * (keySize + gap)
+            val action = actions.getOrNull(idx)
+
+            val keyView = if (action != null) {
+                StreamDeckKeyView(
+                    context = context,
+                    iconDrawable = getDrawable(action.iconRes),
+                    description = getString(action.labelRes),
+                    tintWhite = action.tintWhite,
+                ).apply {
+                    setOnClickListener {
+                        if (!EchoMuseRuntime.getDeckConfig().isConfigured) {
+                            deckStatusText.text = getString(R.string.deck_error_not_configured)
+                            deckStatusText.setTextColor(0xFFFF949A.toInt())
+                            return@setOnClickListener
+                        }
+                        deckStatusText.text = ""
+                        uiScope.launch {
+                            when (val res = EchoMuseRuntime.triggerDeckAction(action.id)) {
+                                is DeckResult.Ok -> flashSuccess()
+                                is DeckResult.Unauthorized -> {
+                                    deckStatusText.text = getString(R.string.dialog_deck_test_401)
+                                    deckStatusText.setTextColor(0xFFFF949A.toInt())
+                                }
+                                is DeckResult.Error -> {
+                                    deckStatusText.text = res.message
+                                    deckStatusText.setTextColor(0xFFFF949A.toInt())
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                StreamDeckKeyView(context = context, iconDrawable = null)
+            }
+            deckContentLayer.place(keyView, x, y, keySize, keySize)
+        }
+
+        // Minimal corner close button only
+        deckContentLayer.place(FrameLayout(context).apply {
+            background = roundedBg(0xFF1A1B1F.toInt(), 20f, 0xFF2A2C33.toInt(), 1)
+            contentDescription = getString(R.string.cd_close)
+            isClickable = true
+            isFocusable = true
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_close)
+                setColorFilter(0xFF9CA3AF.toInt())
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }, FrameLayout.LayoutParams(18, 18, Gravity.CENTER))
+            setOnClickListener { closeDeckOverlay() }
+        }, 904, 16, 40, 40)
+
+        deckStatusText = label("", 14).apply {
+            setTextColor(0xFFFF949A.toInt())
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        deckContentLayer.place(deckStatusText, 114, 452, 732, 22)
+    }
+
+    private fun openDeckOverlay() {
+        walk.stop()
+        deckStatusText.text = ""
+        val now = SystemClock.uptimeMillis()
+        deckLastTouchMs = now
+        deckNextShiftMs = now + DECK_SHIFT_INTERVAL_MS
+        deckShiftIndex = 0
+        deckContentLayer.animate().cancel()
+        deckContentLayer.translationX = 0f
+        deckContentLayer.translationY = 0f
+        deckOverlay.visibility = View.VISIBLE
+    }
+
+    private fun closeDeckOverlay() {
+        deckContentLayer.animate().cancel()
+        deckContentLayer.translationX = 0f
+        deckContentLayer.translationY = 0f
+        deckOverlay.visibility = View.GONE
+    }
+
+    private fun tickDeckProtection() {
+        if (!::deckOverlay.isInitialized || deckOverlay.visibility != View.VISIBLE) return
+        if (!hasWindowFocus()) return
+        val now = SystemClock.uptimeMillis()
+        if (deckLastTouchMs == 0L) {
+            deckLastTouchMs = now
+            deckNextShiftMs = now + DECK_SHIFT_INTERVAL_MS
+            return
+        }
+        if (now - deckLastTouchMs >= DECK_IDLE_TIMEOUT_MS) {
+            closeDeckOverlay()
+            return
+        }
+        if (now >= deckNextShiftMs) {
+            val (x, y) = DECK_SHIFTS[deckShiftIndex]
+            deckShiftIndex = (deckShiftIndex + 1) % DECK_SHIFTS.size
+            deckContentLayer.animate().translationX(x).translationY(y).setDuration(2000L).start()
+            deckNextShiftMs = now + DECK_SHIFT_INTERVAL_MS
+        }
+    }
+
+    private fun showDeckConfigDialog() {
+        val current = EchoMuseRuntime.getDeckConfig()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(10), dp(18), dp(6))
+        }
+        val urlInput = EditText(this).apply {
+            hint = getString(R.string.dialog_deck_url_hint)
+            setText(current.baseUrl)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setSingleLine(true)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        }
+        val tokenInput = EditText(this).apply {
+            hint = if (current.apiKey.isNotBlank()) {
+                "${getString(R.string.dialog_deck_token_hint)} (${current.maskedApiKey()})"
+            } else {
+                getString(R.string.dialog_deck_token_hint)
+            }
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setSingleLine(true)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        }
+        val statusText = label("", 14).apply {
+            setTextColor(0xFF94A3B8.toInt())
+            setPadding(0, dp(6), 0, 0)
+        }
+        container.addView(urlInput)
+        container.addView(tokenInput)
+        container.addView(statusText)
+
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(getString(R.string.dialog_deck_title))
+            .setView(container)
+            .setPositiveButton(getString(R.string.dialog_save), null)
+            .setNeutralButton(getString(R.string.dialog_deck_test), null)
+            .setNegativeButton(getString(R.string.dialog_cancel), null)
+            .show()
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val newKey = tokenInput.text.toString().trim()
+            val res = EchoMuseRuntime.saveDeckConfig(
+                baseUrl = urlInput.text.toString(),
+                apiKey = if (newKey.isNotEmpty()) newKey else null,
+            )
+            if (res.isSuccess) {
+                Toast.makeText(this, getString(R.string.dialog_deck_saved), Toast.LENGTH_SHORT).show()
+                deckStatusText.text = ""
+                dialog.dismiss()
+            } else {
+                statusText.text = res.exceptionOrNull()?.message ?: "Invalid URL"
+                statusText.setTextColor(0xFFFF949A.toInt())
+            }
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            statusText.text = getString(R.string.dialog_deck_testing)
+            statusText.setTextColor(0xFF94A3B8.toInt())
+            val newKey = tokenInput.text.toString().trim()
+            val draft = try {
+                DeckConfig(
+                    baseUrl = DeckConfig.normalizeUrl(urlInput.text.toString()),
+                    apiKey = if (newKey.isNotEmpty()) newKey else current.apiKey,
+                )
+            } catch (e: Exception) {
+                statusText.text = e.message ?: "Invalid URL"
+                statusText.setTextColor(0xFFFF949A.toInt())
+                return@setOnClickListener
+            }
+            uiScope.launch {
+                when (val r = EchoMuseRuntime.testDeckConnection(draft)) {
+                    is DeckResult.Ok -> {
+                        statusText.text = getString(R.string.dialog_deck_test_ok)
+                        statusText.setTextColor(0xFF34D399.toInt())
+                    }
+                    is DeckResult.Unauthorized -> {
+                        statusText.text = getString(R.string.dialog_deck_test_401)
+                        statusText.setTextColor(0xFFFF949A.toInt())
+                    }
+                    is DeckResult.Error -> {
+                        statusText.text = r.message
+                        statusText.setTextColor(0xFFFF949A.toInt())
+                    }
+                }
+            }
         }
     }
 
@@ -1781,6 +2030,11 @@ class MainActivity : Activity() {
         }
         modeButtons.forEachIndexed { i, button -> button.selectOption(i == activeMode) }
         weatherLocationStatus.text = st.weather?.locationName ?: st.weatherLocationName
+        deckStatus.text = if (st.deckConfigured) {
+            getString(R.string.deck_status_configured)
+        } else {
+            getString(R.string.deck_status_unconfigured)
+        }
         tokenStatus.text = if (st.hasSdkToken) getString(R.string.settings_token_registered) else getString(R.string.settings_token_unregistered)
         pairStatus.text = st.bleName + " • " + if (st.isPaired) st.linkStatusText else getString(R.string.settings_pair_disconnected)
     }

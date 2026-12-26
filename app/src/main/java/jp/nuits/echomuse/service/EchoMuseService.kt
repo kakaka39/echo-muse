@@ -175,6 +175,7 @@ data class EchoMuseUiState(
     val errorMessage: String = "",
     val weather: WeatherSnapshot? = null,
     val weatherLocationName: String = WeatherLocation.DEFAULT.name,
+    val deckConfigured: Boolean = false,
     val setupOverrideStep: Int? = null,
     val postHangupGuardUntilElapsedMs: Long = 0L,
 ) {
@@ -244,6 +245,7 @@ object EchoMuseRuntime {
     private val commandSlots = CommandSlots()
     private var irodoriTtsStore: IrodoriTtsStore? = null
     private var weatherLocationStore: WeatherLocationStore? = null
+    private var deckStore: DeckStore? = null
     private var weatherLoopJob: Job? = null
     private var weatherRefreshJob: Job? = null
     @Volatile
@@ -456,16 +458,21 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             if (weatherLocationStore == null) {
                 weatherLocationStore = WeatherLocationStore(ctx)
             }
+            if (deckStore == null) {
+                deckStore = DeckStore(ctx)
+            }
             val savedStt = ctx.getSharedPreferences("echomuse_prefs", Context.MODE_PRIVATE)
                 .getBoolean("stt_chat_mode", false)
             val ttsConfigured = irodoriTtsStore?.load()?.isConfigured == true
             val weatherLoc = weatherLocationStore?.load() ?: WeatherLocation.DEFAULT
+            val isDeckConfigured = deckStore?.load()?.isConfigured == true
             _state.update {
                 it.copy(
                     sttChatModeEnabled = savedStt,
                     videoCallEnabled = if (savedStt) false else it.videoCallEnabled,
                     irodoriTtsConfigured = ttsConfigured,
                     weatherLocationName = weatherLoc.name.substringBefore(" (").ifBlank { weatherLoc.name },
+                    deckConfigured = isDeckConfigured,
                 )
             }
         }
@@ -503,6 +510,26 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         appContext?.getSharedPreferences("echomuse_prefs", Context.MODE_PRIVATE)
             ?.edit()?.putBoolean("stt_chat_mode", sttChat)?.apply()
     }
+
+    fun getDeckConfig(): DeckConfig =
+        deckStore?.load() ?: DeckConfig()
+
+    fun saveDeckConfig(baseUrl: String? = null, apiKey: String? = null): Result<DeckConfig> = runCatching {
+        val store = deckStore ?: error("EchoMuseRuntime is not initialized")
+        val saved = store.save(baseUrl = baseUrl, apiKey = apiKey)
+        _state.update { it.copy(deckConfigured = saved.isConfigured) }
+        saved
+    }
+
+    suspend fun testDeckConnection(configOverride: DeckConfig? = null): DeckResult =
+        withContext(Dispatchers.IO) {
+            DeckClient.checkHealth(configOverride ?: getDeckConfig())
+        }
+
+    suspend fun triggerDeckAction(actionId: String): DeckResult =
+        withContext(Dispatchers.IO) {
+            DeckClient.trigger(getDeckConfig(), actionId)
+        }
 
     fun getIrodoriTtsConfig(): IrodoriTtsConfig =
         irodoriTtsStore?.load() ?: IrodoriTtsConfig()
@@ -3297,6 +3324,7 @@ class AdminCommandReceiver : BroadcastReceiver() {
         const val ACTION_HANGUP = "jp.nuits.echomuse.ACTION_HANGUP"
         const val ACTION_TOGGLE_WAKEWORD = "jp.nuits.echomuse.ACTION_TOGGLE_WAKEWORD"
         const val ACTION_SET_IRODORI_TTS = "jp.nuits.echomuse.ACTION_SET_IRODORI_TTS"
+        const val ACTION_SET_DECK = "jp.nuits.echomuse.ACTION_SET_DECK"
 
         internal fun startCall(intent: Intent, start: (String?) -> Boolean): Boolean {
             if (!intent.hasExtra("thread_id")) return start(null)
@@ -3361,6 +3389,19 @@ class AdminCommandReceiver : BroadcastReceiver() {
                 resultData = if (res.isSuccess) {
                     val cfg = res.getOrThrow()
                     "OK: format=${cfg.format} configured=${cfg.isConfigured} key=${cfg.maskedApiKey()}"
+                } else {
+                    "ERROR: ${res.exceptionOrNull()?.message}"
+                }
+            }
+            ACTION_SET_DECK -> {
+                val res = EchoMuseRuntime.saveDeckConfig(
+                    baseUrl = if (intent.hasExtra("base_url")) intent.getStringExtra("base_url") else null,
+                    apiKey = if (intent.hasExtra("api_key")) intent.getStringExtra("api_key") else null,
+                )
+                resultCode = if (res.isSuccess) 0 else 1
+                resultData = if (res.isSuccess) {
+                    val cfg = res.getOrThrow()
+                    "OK: url=${cfg.baseUrl} configured=${cfg.isConfigured} key=${cfg.maskedApiKey()}"
                 } else {
                     "ERROR: ${res.exceptionOrNull()?.message}"
                 }
