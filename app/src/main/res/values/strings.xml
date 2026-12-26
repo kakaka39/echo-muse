@@ -170,6 +170,9 @@
     <string name="dialog_deck_saved">Saved Macro Pad settings</string>
     <string name="deck_error_not_configured">Set PC URL and token first</string>
     <string name="settings_row_wake">Wake with \"Hey Muse\"</string>
+    <string name="cd_peek_avatar">Peek-a-boo avatar</string>
+    <string name="settings_row_peek">Peek-a-boo</string>
+    <string name="settings_peek_test">Test now</string>
     <string name="settings_row_sensitivity">Hey Muse sensitivity</string>
     <string name="settings_sensitivity_low">Low</string>
     <string name="settings_sensitivity_default">Normal</string>

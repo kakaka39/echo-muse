@@ -157,6 +157,7 @@ data class EchoMuseUiState(
     val pairingRemainingSec: Int = 0,
     val pairingStatusText: String = "",
     val wakeWordEnabled: Boolean = true,
+    val peekEnabled: Boolean = true,
     val wakeSensitivity: WakeSensitivity = WakeSensitivity.DEFAULT,
     val wakeListeningActive: Boolean = false,
     val hardwareMicMuted: Boolean = false,
@@ -514,6 +515,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             val nightSnap = nightDimController.snapshot()
             val savedStt = ctx.getSharedPreferences("echomuse_prefs", Context.MODE_PRIVATE)
                 .getBoolean("stt_chat_mode", false)
+            val savedPeek = ctx.getSharedPreferences("echomuse_prefs", Context.MODE_PRIVATE)
+                .getBoolean("peek_enabled", true)
             val ttsConfigured = irodoriTtsStore?.load()?.isConfigured == true
             val weatherLoc = weatherLocationStore?.load() ?: WeatherLocation.DEFAULT
             val isDeckConfigured = deckStore?.load()?.isConfigured == true
@@ -521,6 +524,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 it.copy(
                     sttChatModeEnabled = savedStt,
                     videoCallEnabled = if (savedStt) false else it.videoCallEnabled,
+                    peekEnabled = savedPeek,
                     irodoriTtsConfigured = ttsConfigured,
                     weatherLocationName = weatherLoc.name.substringBefore(" (").ifBlank { weatherLoc.name },
                     deckConfigured = isDeckConfigured,
@@ -777,6 +781,12 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (enabled) wakePausedForEnd.set(null)
         _state.update { it.copy(wakeWordEnabled = enabled).clearEndWarning() }
         detectorResetRequested.set(true)
+    }
+
+    fun setPeekEnabled(enabled: Boolean) {
+        _state.update { it.copy(peekEnabled = enabled) }
+        appContext?.getSharedPreferences("echomuse_prefs", Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean("peek_enabled", enabled)?.apply()
     }
 
     fun setWakeSensitivity(next: WakeSensitivity) {

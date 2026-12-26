@@ -22,6 +22,9 @@ internal class StandbyMotion(
     private val shifts = listOf(4f to -3f, -3f to 4f, 3f to 3f, -4f to -4f)
     private val animator = ValueAnimator.ofFloat(0f, 1f)
 
+    val isAvatarOnLeft: Boolean get() = left
+    val isAnimating: Boolean get() = animator.isStarted
+
     fun touch(down: Boolean) {
         held = down
         if (down) animator.pause() else animator.resume()

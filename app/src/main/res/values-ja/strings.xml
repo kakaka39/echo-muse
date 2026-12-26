@@ -169,6 +169,9 @@
     <string name="dialog_deck_saved">マクロパッド設定を保存しました</string>
     <string name="deck_error_not_configured">PC URL とトークンを設定してください</string>
     <string name="settings_row_wake">「Hey Muse」で呼び出す</string>
+    <string name="cd_peek_avatar">ひょこっとアバター</string>
+    <string name="settings_row_peek">ひょこっと登場</string>
+    <string name="settings_peek_test">今すぐ試す</string>
     <string name="settings_row_sensitivity">Hey Muse の感度</string>
     <string name="settings_sensitivity_low">低</string>
     <string name="settings_sensitivity_default">標準</string>

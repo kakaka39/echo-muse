@@ -285,6 +285,11 @@ class MainActivity : Activity() {
     private lateinit var walk: StandbyMotion
     private lateinit var clockTextView: TextView
     private lateinit var dateTextView: TextView
+    private lateinit var standbyBgBase: ImageView
+    private lateinit var standbyBgFade: ImageView
+    private var currentStandbyScene: StandbyScene? = null
+    private lateinit var standbyPeekView: MioPeekView
+    private lateinit var standbyAvatarVeil: View
     private lateinit var pinnedNoticeView: TextView
     private lateinit var weatherCard: LinearLayout
     private lateinit var weatherNowIcon: ImageView
@@ -343,6 +348,7 @@ class MainActivity : Activity() {
     private lateinit var weatherLocationStatus: TextView
     private lateinit var deckStatus: TextView
     private lateinit var wakeSwitch: android.widget.Switch
+    private lateinit var peekSwitch: android.widget.Switch
     private lateinit var chatButton: TextView
     private lateinit var chatLabel: TextView
     private var chatDialog: AlertDialog? = null
@@ -354,6 +360,8 @@ class MainActivity : Activity() {
     private var lastRenderedTranscript = ""
 
     companion object {
+        private const val PEEK_VIEW_WIDTH = 316
+        private const val PEEK_VIEW_HEIGHT = 440
         private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
         private const val REQ_PERMISSIONS = 2001
         private const val DECK_IDLE_TIMEOUT_MS = 25L * 60_000L
@@ -386,6 +394,7 @@ class MainActivity : Activity() {
                     deckOverlay.visibility != View.VISIBLE,
                     EchoMuseRuntime.state.value.nightDimEnabled)
                 tickDeckProtection()
+                tickStandbyPeek()
                 delay(1000L)
             }
         }
@@ -482,7 +491,7 @@ class MainActivity : Activity() {
             return
         }
         if (::settingsOverlay.isInitialized && settingsOverlay.visibility == View.VISIBLE) {
-            settingsOverlay.visibility = View.GONE
+            closeSettingsOverlay()
             return
         }
         val st = EchoMuseRuntime.state.value
@@ -511,6 +520,10 @@ class MainActivity : Activity() {
         resumed = false
         super.onPause()
         walk.stop()
+        if (::standbyPeekView.isInitialized && standbyPeekView.isActive) {
+            standbyPeekView.hideImmediately()
+        }
+        setStandbyCircleAvatarHidden(hidden = false, animate = false)
         releaseClip()
     }
 
@@ -652,10 +665,18 @@ class MainActivity : Activity() {
     }
 
     private fun buildStandbyLayout() = FrameLayout(this).apply {
-        val lake = ImageView(context).apply {
-            setImageResource(R.drawable.lake)
-            scaleType = ImageView.ScaleType.FIT_XY
+        val lake = FrameLayout(context).apply {
             translationX = 55f
+            standbyBgBase = ImageView(context).apply {
+                setImageResource(R.drawable.lake)
+                scaleType = ImageView.ScaleType.FIT_XY
+            }
+            standbyBgFade = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.FIT_XY
+                alpha = 0f
+            }
+            addView(standbyBgBase, MATCH_PARENT, MATCH_PARENT)
+            addView(standbyBgFade, MATCH_PARENT, MATCH_PARENT)
         }
         place(lake, -67, -34, 1094, 548)
         val shade = View(context).apply {
@@ -800,12 +821,105 @@ class MainActivity : Activity() {
         standbyPrimaryCard.place(standbyAvatarImage, 19, 38, 382, 382)
         standbyAvatarVideo = avatarVideo()
         standbyPrimaryCard.place(standbyAvatarVideo, 19, 38, 382, 382)
+        standbyAvatarVeil = View(context).apply {
+            setBackgroundColor(Color.WHITE)
+            alpha = 0f
+            visibility = View.GONE
+        }
+        standbyPrimaryCard.addView(standbyAvatarVeil, MATCH_PARENT, MATCH_PARENT)
         standbyPrimaryTitle = label("", 23, true).apply {
             setTextColor(ink)
             setPadding(44, 0, 44, 0)
         }
         standbyPrimaryCard.addView(standbyPrimaryTitle, MATCH_PARENT, MATCH_PARENT)
+        standbyPeekView = MioPeekView(context).apply {
+            contentDescription = getString(R.string.cd_peek_avatar)
+            setOnClickListener { triggerShyRetreat() }
+        }
+        place(standbyPeekView, 0, 480 - PEEK_VIEW_HEIGHT, PEEK_VIEW_WIDTH, PEEK_VIEW_HEIGHT)
         walk = StandbyMotion(panel, lake, shade, portrait, clock, null, listOf(gear, standbyNightBtn, deckBtn, brand))
+    }
+
+    private fun tickStandbyPeek() {
+        if (!::standbyPeekView.isInitialized) return
+        val st = EchoMuseRuntime.state.value
+        val standbyVisible = standbyContainer.isShown && hasWindowFocus() &&
+            settingsOverlay.visibility != View.VISIBLE &&
+            deckOverlay.visibility != View.VISIBLE
+        val allowed = StandbyPeekPlanner.canPeek(
+            standbyVisible = standbyVisible,
+            peekEnabled = st.peekEnabled,
+            nightDimEnabled = st.nightDimEnabled,
+            motionAnimating = walk.isAnimating,
+        )
+        if (!allowed) {
+            if (standbyPeekView.isActive) {
+                standbyPeekView.hideImmediately()
+                setStandbyCircleAvatarHidden(hidden = false, animate = false)
+            }
+        }
+    }
+
+    private fun setStandbyCircleAvatarHidden(hidden: Boolean, animate: Boolean) {
+        if (!::standbyAvatarVeil.isInitialized) return
+        standbyAvatarVeil.animate().cancel()
+        if (hidden) {
+            standbyAvatarVeil.visibility = View.VISIBLE
+            if (animate) {
+                standbyAvatarVeil.animate().alpha(1f).setDuration(600L).start()
+            } else {
+                standbyAvatarVeil.alpha = 1f
+            }
+        } else {
+            if (animate) {
+                standbyAvatarVeil.visibility = View.VISIBLE
+                standbyAvatarVeil.animate()
+                    .alpha(0f)
+                    .setDuration(750L)
+                    .withEndAction { standbyAvatarVeil.visibility = View.GONE }
+                    .start()
+            } else {
+                standbyAvatarVeil.alpha = 0f
+                standbyAvatarVeil.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun willPeekOnReturn(): Boolean {
+        val st = EchoMuseRuntime.state.value
+        return StandbyPeekPlanner.canPeek(
+            standbyVisible = standbyContainer.isShown && hasWindowFocus(),
+            peekEnabled = st.peekEnabled,
+            nightDimEnabled = st.nightDimEnabled,
+            motionAnimating = walk.isAnimating,
+        )
+    }
+
+    private fun triggerStandbyPeek(force: Boolean, animateCircleFadeOut: Boolean = false) {
+        if (!::standbyPeekView.isInitialized) return
+        val st = EchoMuseRuntime.state.value
+        val standbyVisible = standbyContainer.isShown && hasWindowFocus() &&
+            settingsOverlay.visibility != View.VISIBLE &&
+            deckOverlay.visibility != View.VISIBLE
+        if (!force && !StandbyPeekPlanner.canPeek(
+                standbyVisible = standbyVisible,
+                peekEnabled = st.peekEnabled,
+                nightDimEnabled = st.nightDimEnabled,
+                motionAnimating = walk.isAnimating,
+            )
+        ) {
+            setStandbyCircleAvatarHidden(hidden = false, animate = false)
+            return
+        }
+        val edge = StandbyPeekPlanner.pickEdge(walk.isAvatarOnLeft)
+        val lp = standbyPeekView.layoutParams as FrameLayout.LayoutParams
+        lp.leftMargin = if (edge == PeekEdge.LEFT) 0 else 960 - PEEK_VIEW_WIDTH
+        lp.topMargin = 480 - PEEK_VIEW_HEIGHT
+        standbyPeekView.layoutParams = lp
+        setStandbyCircleAvatarHidden(hidden = true, animate = animateCircleFadeOut)
+        standbyPeekView.startPeek(edge) {
+            setStandbyCircleAvatarHidden(hidden = false, animate = true)
+        }
     }
 
     private fun buildCallLayout() = FrameLayout(this).apply {
@@ -981,7 +1095,7 @@ class MainActivity : Activity() {
         place(label(getString(R.string.settings_title), 30, true).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
         }, 40, 28, 400, 54)
-        place(roundButton(R.drawable.ic_close, getString(R.string.cd_close)) { overlay.visibility = View.GONE }, 866, 28, 54, 54)
+        place(roundButton(R.drawable.ic_close, getString(R.string.cd_close)) { closeSettingsOverlay() }, 866, 28, 54, 54)
         val list = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -1052,6 +1166,20 @@ class MainActivity : Activity() {
             setOnClickListener { EchoMuseRuntime.setWakeWordEnabled(isChecked) }
         }
         row(getString(R.string.settings_row_wake)).addView(wakeSwitch, 80, 60)
+        val peekRow = row(getString(R.string.settings_row_peek))
+        peekSwitch = android.widget.Switch(context).apply {
+            contentDescription = getString(R.string.settings_row_peek)
+            thumbTintList = android.content.res.ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(mint, Color.LTGRAY))
+            switchMinWidth = 70
+            setOnClickListener { EchoMuseRuntime.setPeekEnabled(isChecked) }
+        }
+        peekRow.addView(peekSwitch, 80, 60)
+        peekRow.option(getString(R.string.settings_peek_test)) {
+            setStandbyCircleAvatarHidden(hidden = true, animate = false)
+            overlay.visibility = View.GONE
+            standbyPeekView.post { triggerStandbyPeek(force = true, animateCircleFadeOut = false) }
+        }
         val sensitivity = row(getString(R.string.settings_row_sensitivity))
         sensitivityButtons = mapOf(
             WakeSensitivity.LOW to getString(R.string.settings_sensitivity_low),
@@ -1177,11 +1305,31 @@ class MainActivity : Activity() {
         deckOverlay.visibility = View.VISIBLE
     }
 
-    private fun closeDeckOverlay() {
+    private fun closeSettingsOverlay(triggerPeek: Boolean = true) {
+        val shouldPeek = triggerPeek && ::standbyPeekView.isInitialized && willPeekOnReturn()
+        if (shouldPeek) {
+            setStandbyCircleAvatarHidden(hidden = true, animate = false)
+        }
+        if (::settingsOverlay.isInitialized) {
+            settingsOverlay.visibility = View.GONE
+        }
+        if (shouldPeek) {
+            standbyPeekView.post { triggerStandbyPeek(force = false, animateCircleFadeOut = false) }
+        }
+    }
+
+    private fun closeDeckOverlay(triggerPeek: Boolean = true) {
+        val shouldPeek = triggerPeek && ::standbyPeekView.isInitialized && willPeekOnReturn()
+        if (shouldPeek) {
+            setStandbyCircleAvatarHidden(hidden = true, animate = false)
+        }
         deckContentLayer.animate().cancel()
         deckContentLayer.translationX = 0f
         deckContentLayer.translationY = 0f
         deckOverlay.visibility = View.GONE
+        if (shouldPeek) {
+            standbyPeekView.post { triggerStandbyPeek(force = false, animateCircleFadeOut = false) }
+        }
     }
 
     private fun tickDeckProtection() {
@@ -1741,6 +1889,33 @@ class MainActivity : Activity() {
         if (dateTextView.text.toString() != dateText) {
             dateTextView.text = dateText
         }
+        updateStandbyBackground(
+            EchoMuseRuntime.state.value.weather?.kind,
+            animate = currentStandbyScene != null,
+        )
+    }
+
+    private fun updateStandbyBackground(weatherKind: WeatherKind?, animate: Boolean) {
+        if (!::standbyBgBase.isInitialized) return
+        val scene = StandbyBackgroundResolver.resolve(LocalDateTime.now().hour, weatherKind)
+        if (scene == currentStandbyScene) return
+        standbyBgFade.animate().cancel()
+        if (currentStandbyScene == null || !animate) {
+            standbyBgBase.setImageResource(scene.drawableRes)
+            standbyBgFade.alpha = 0f
+        } else {
+            standbyBgFade.setImageResource(scene.drawableRes)
+            standbyBgFade.alpha = 0f
+            standbyBgFade.animate()
+                .alpha(1f)
+                .setDuration(600L)
+                .withEndAction {
+                    standbyBgBase.setImageResource(scene.drawableRes)
+                    standbyBgFade.alpha = 0f
+                }
+                .start()
+        }
+        currentStandbyScene = scene
     }
 
     private fun scheduleAutoScrollResume() {
@@ -1765,7 +1940,7 @@ class MainActivity : Activity() {
             if (stage == ScreenStage.CALL) {
                 settingsOverlay.visibility = View.GONE
                 if (::deckOverlay.isInitialized && deckOverlay.visibility == View.VISIBLE) {
-                    closeDeckOverlay()
+                    closeDeckOverlay(triggerPeek = false)
                 }
                 userScrolledUp = false
                 jumpLatestBtn.visibility = View.GONE
@@ -1859,6 +2034,7 @@ class MainActivity : Activity() {
         }
         pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
         renderWeather(st)
+        updateStandbyBackground(st.weather?.kind, animate = currentStandbyScene != null)
         val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && st.avatarAssets.hasAnyMedia
         standbyPrimaryTitle.visibility = if (hasAvatar) View.GONE else View.VISIBLE
         if (hasAvatar) {
@@ -2046,6 +2222,7 @@ class MainActivity : Activity() {
         }
         chatButton.isEnabled = st.isPaired && st.chats != null
         wakeSwitch.isChecked = st.wakeWordEnabled
+        peekSwitch.isChecked = st.peekEnabled
         sensitivityButtons.forEach { (level, button) -> button.selectOption(level == st.wakeSensitivity) }
         val activeMode = when {
             st.sttChatModeEnabled -> 2
