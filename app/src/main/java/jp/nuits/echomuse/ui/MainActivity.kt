@@ -53,8 +53,12 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import jp.nuits.echomuse.service.AirconFanSpeed
+import jp.nuits.echomuse.service.AirconMode
+import jp.nuits.echomuse.service.AirconStatus
 import jp.nuits.echomuse.service.ChatAction
 import jp.nuits.echomuse.service.ChatTargets
+import jp.nuits.echomuse.service.EchonetLiteCodec
 import jp.nuits.muse.protocol.CommandFailure
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -276,14 +280,36 @@ class MainActivity : Activity() {
     private lateinit var settingsOverlay: FrameLayout
     private lateinit var deckOverlay: FrameLayout
     private lateinit var deckContentLayer: FrameLayout
+    private lateinit var deckGridPage: FrameLayout
+    private lateinit var deckAirconPage: FrameLayout
+    private lateinit var deckPrevPageBtn: FrameLayout
+    private lateinit var deckNextPageBtn: FrameLayout
+    private lateinit var deckPageDot0: View
+    private lateinit var deckPageDot1: View
     private lateinit var deckStatusText: TextView
+    private var deckCurrentPage = 0
+    private var deckSwipeStartX = 0f
+    private var deckSwipeStartY = 0f
+    private var deckSwipeStartTimeMs = 0L
+    private var deckSwipeDragging = false
     private var deckLastTouchMs = 0L
     private var deckNextShiftMs = 0L
     private var deckShiftIndex = 0
 
+    private var currentAirconStatus: AirconStatus? = null
+    private var airconBusy = false
+    private lateinit var airconStateText: TextView
+    private lateinit var airconTempDetailText: TextView
+    private lateinit var airconPowerBtn: TextView
+    private lateinit var airconTargetTempText: TextView
+    private lateinit var airconFanBtn: TextView
+    private val airconModeBtns = LinkedHashMap<AirconMode, TextView>()
+
     private lateinit var micState: TextView
     private lateinit var walk: StandbyMotion
-    private lateinit var clockTextView: TextView
+    private lateinit var clockHourView: TextView
+    private lateinit var clockMinuteView: TextView
+    private lateinit var clockSecondView: TextView
     private lateinit var dateTextView: TextView
     private lateinit var standbyBgBase: ImageView
     private lateinit var standbyBgFade: ImageView
@@ -362,7 +388,9 @@ class MainActivity : Activity() {
     companion object {
         private const val PEEK_VIEW_WIDTH = 316
         private const val PEEK_VIEW_HEIGHT = 440
-        private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
+        private val HOUR_FMT = DateTimeFormatter.ofPattern("HH")
+        private val MIN_FMT = DateTimeFormatter.ofPattern("mm")
+        private val SEC_FMT = DateTimeFormatter.ofPattern("ss")
         private const val REQ_PERMISSIONS = 2001
         private const val DECK_IDLE_TIMEOUT_MS = 25L * 60_000L
         private const val DECK_SHIFT_INTERVAL_MS = 30_000L
@@ -395,7 +423,8 @@ class MainActivity : Activity() {
                     EchoMuseRuntime.state.value.nightDimEnabled)
                 tickDeckProtection()
                 tickStandbyPeek()
-                delay(1000L)
+                val delayMs = (1000L - (System.currentTimeMillis() % 1000L)).coerceIn(50L, 1000L)
+                delay(delayMs)
             }
         }
     }
@@ -718,21 +747,55 @@ class MainActivity : Activity() {
         }
         panel.place(gear, 424, 28, 54, 54)
         val clock = FrameLayout(context).apply {
-            clockTextView = label("", 108).apply {
+            fun clockDigit() = label("", 86).apply {
                 typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
                 letterSpacing = -0.04f
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            }
-            place(clockTextView, 0, 0, 260, 114)
-            dateTextView = label("", 22).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
-            place(dateTextView, 262, 16, 182, 38)
-            pinnedNoticeView = label("", 15).apply {
+                fontFeatureSettings = "tnum"
+                includeFontPadding = false
+                maxLines = 1
                 gravity = Gravity.START or Gravity.TOP
-                maxLines = 2
+            }
+            fun clockColon() = label(":", 86).apply {
+                typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+                includeFontPadding = false
+                maxLines = 1
+                gravity = Gravity.CENTER_HORIZONTAL or Gravity.TOP
+                translationY = -7f
+            }
+            val clockRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.START or Gravity.TOP
+                clockHourView = clockDigit()
+                clockMinuteView = clockDigit()
+                clockSecondView = clockDigit()
+                addView(clockHourView, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                addView(clockColon(), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                    marginStart = 2
+                    marginEnd = 2
+                })
+                addView(clockMinuteView, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                addView(clockColon(), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                    marginStart = 2
+                    marginEnd = 2
+                })
+                addView(clockSecondView, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            }
+            place(clockRow, 0, 0, 444, 102)
+            dateTextView = label("", 20).apply {
+                setTextColor(0xFFD4DAEF.toInt())
+                includeFontPadding = false
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            place(dateTextView, 4, 92, 224, 26)
+            pinnedNoticeView = label("", 14).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 setTextColor(0xFFD4DAEF.toInt())
             }
-            place(pinnedNoticeView, 262, 56, 182, 54)
+            place(pinnedNoticeView, 232, 93, 208, 24)
             weatherCard = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 background = roundedBg(0x1A0B1639, 22f, 0x33FFFFFF, 1)
@@ -793,7 +856,7 @@ class MainActivity : Activity() {
                 }
                 addView(slotRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             }
-            place(weatherCard, 2, 128, 440, 212)
+            place(weatherCard, 2, 132, 440, 212)
         }
         panel.place(clock, 35, 96, 444, 350)
         clock.pivotY = 175f
@@ -1205,11 +1268,82 @@ class MainActivity : Activity() {
     }
 
     private fun buildDeckOverlay() = object : FrameLayout(this) {
+        private val touchSlop = 22f
+
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
             if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
                 deckLastTouchMs = SystemClock.uptimeMillis()
+                deckSwipeStartX = ev.rawX
+                deckSwipeStartY = ev.rawY
+                deckSwipeStartTimeMs = ev.eventTime
+                deckSwipeDragging = false
             }
             return super.dispatchTouchEvent(ev)
+        }
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    deckSwipeStartX = ev.rawX
+                    deckSwipeStartY = ev.rawY
+                    deckSwipeStartTimeMs = ev.eventTime
+                    deckSwipeDragging = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - deckSwipeStartX
+                    val dy = ev.rawY - deckSwipeStartY
+                    if (kotlin.math.abs(dx) > touchSlop &&
+                        kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.15f
+                    ) {
+                        deckSwipeDragging = true
+                        return true
+                    }
+                }
+            }
+            return super.onInterceptTouchEvent(ev)
+        }
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            val activePage = if (deckCurrentPage == 0) deckGridPage else deckAirconPage
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> return true
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - deckSwipeStartX
+                    val dy = ev.rawY - deckSwipeStartY
+                    if (!deckSwipeDragging &&
+                        kotlin.math.abs(dx) > touchSlop &&
+                        kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.15f
+                    ) {
+                        deckSwipeDragging = true
+                    }
+                    if (deckSwipeDragging) {
+                        val atEdge = (deckCurrentPage == 0 && dx > 0f) ||
+                            (deckCurrentPage == 1 && dx < 0f)
+                        val factor = if (atEdge) 0.15f else 0.35f
+                        activePage.animate().cancel()
+                        activePage.translationX = (dx * factor).coerceIn(-120f, 120f)
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (deckSwipeDragging) {
+                        val dx = ev.rawX - deckSwipeStartX
+                        val elapsed = (ev.eventTime - deckSwipeStartTimeMs).coerceAtLeast(1L)
+                        val shouldSwitch = ev.actionMasked == MotionEvent.ACTION_UP &&
+                            (kotlin.math.abs(dx) >= 48f || (kotlin.math.abs(dx) >= 28f && elapsed < 260L))
+                        if (shouldSwitch && dx < 0f && deckCurrentPage == 0) {
+                            setDeckPage(1, animate = true)
+                        } else if (shouldSwitch && dx > 0f && deckCurrentPage == 1) {
+                            setDeckPage(0, animate = true)
+                        } else {
+                            activePage.animate().translationX(0f).setDuration(140L).start()
+                        }
+                        deckSwipeDragging = false
+                    }
+                    return true
+                }
+            }
+            return super.onTouchEvent(ev)
         }
     }.apply {
         setBackgroundColor(0xFF08090B.toInt())
@@ -1219,7 +1353,8 @@ class MainActivity : Activity() {
         deckContentLayer = FrameLayout(context)
         addView(deckContentLayer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
-        // 5x3 flat matte icon-only Stream Deck grid (132x132, centered on 960x480)
+        // Page 0: 5x3 flat matte icon-only Stream Deck grid (132x132, centered on 960x480)
+        deckGridPage = FrameLayout(context)
         val cols = 5
         val rows = 3
         val keySize = 132
@@ -1244,21 +1379,18 @@ class MainActivity : Activity() {
                 ).apply {
                     setOnClickListener {
                         if (!EchoMuseRuntime.getDeckConfig().isConfigured) {
-                            deckStatusText.text = getString(R.string.deck_error_not_configured)
-                            deckStatusText.setTextColor(0xFFFF949A.toInt())
+                            setDeckStatusError(getString(R.string.deck_error_not_configured))
                             return@setOnClickListener
                         }
-                        deckStatusText.text = ""
+                        setDeckStatusError("")
                         uiScope.launch {
                             when (val res = EchoMuseRuntime.triggerDeckAction(action.id)) {
                                 is DeckResult.Ok -> flashSuccess()
                                 is DeckResult.Unauthorized -> {
-                                    deckStatusText.text = getString(R.string.dialog_deck_test_401)
-                                    deckStatusText.setTextColor(0xFFFF949A.toInt())
+                                    setDeckStatusError(getString(R.string.dialog_deck_test_401))
                                 }
                                 is DeckResult.Error -> {
-                                    deckStatusText.text = res.message
-                                    deckStatusText.setTextColor(0xFFFF949A.toInt())
+                                    setDeckStatusError(res.message)
                                 }
                             }
                         }
@@ -1267,34 +1399,431 @@ class MainActivity : Activity() {
             } else {
                 StreamDeckKeyView(context = context, iconDrawable = null)
             }
-            deckContentLayer.place(keyView, x, y, keySize, keySize)
+            deckGridPage.place(keyView, x, y, keySize, keySize)
         }
+        deckContentLayer.addView(deckGridPage, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
-        // Minimal corner close button only
+        // Page 1: Panasonic Eolia Air Conditioner panel (same flat matte Stream Deck style)
+        deckAirconPage = buildDeckAirconPage(context).apply { visibility = View.GONE }
+        deckContentLayer.addView(deckAirconPage, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        // Side frameless chevron page buttons with generous 72x100 touch targets
+        deckPrevPageBtn = FrameLayout(context).apply {
+            contentDescription = getString(R.string.deck_prev_page)
+            isClickable = true
+            isFocusable = true
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_chevron_left)
+                setColorFilter(0xFF9CA3AF.toInt())
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }, FrameLayout.LayoutParams(30, 30, Gravity.CENTER))
+            attachDeckPressAnimation(0.86f)
+            setOnClickListener { setDeckPage(0, animate = true) }
+        }
+        deckContentLayer.place(deckPrevPageBtn, 20, 190, 72, 100)
+
+        deckNextPageBtn = FrameLayout(context).apply {
+            contentDescription = getString(R.string.deck_next_page)
+            isClickable = true
+            isFocusable = true
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_chevron_right)
+                setColorFilter(0xFF9CA3AF.toInt())
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }, FrameLayout.LayoutParams(30, 30, Gravity.CENTER))
+            attachDeckPressAnimation(0.86f)
+            setOnClickListener { setDeckPage(1, animate = true) }
+        }
+        deckContentLayer.place(deckNextPageBtn, 868, 190, 72, 100)
+
+        // Frameless corner close button with generous 72x72 touch area
         deckContentLayer.place(FrameLayout(context).apply {
-            background = roundedBg(0xFF1A1B1F.toInt(), 20f, 0xFF2A2C33.toInt(), 1)
             contentDescription = getString(R.string.cd_close)
             isClickable = true
             isFocusable = true
             addView(ImageView(context).apply {
                 setImageResource(R.drawable.ic_close)
-                setColorFilter(0xFF9CA3AF.toInt())
+                setColorFilter(0xFFB0B6C2.toInt())
                 scaleType = ImageView.ScaleType.FIT_CENTER
-            }, FrameLayout.LayoutParams(18, 18, Gravity.CENTER))
+            }, FrameLayout.LayoutParams(26, 26, Gravity.CENTER))
+            attachDeckPressAnimation(0.86f)
             setOnClickListener { closeDeckOverlay() }
-        }, 904, 16, 40, 40)
+        }, 878, 8, 72, 72)
+
+        // Subtle 2-page indicator dots
+        deckPageDot0 = View(context).apply {
+            background = roundedBg(0xFF9CA3AF.toInt(), 3f)
+        }
+        deckPageDot1 = View(context).apply {
+            background = roundedBg(0xFF33363F.toInt(), 3f)
+        }
+        deckContentLayer.place(deckPageDot0, 464, 463, 14, 6)
+        deckContentLayer.place(deckPageDot1, 484, 463, 6, 6)
 
         deckStatusText = label("", 14).apply {
             setTextColor(0xFFFF949A.toInt())
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
         }
-        deckContentLayer.place(deckStatusText, 114, 452, 732, 22)
+        deckContentLayer.place(deckStatusText, 114, 456, 732, 20)
+    }
+
+    private fun setDeckStatusError(message: String) {
+        deckStatusText.text = message
+        val showError = message.isNotBlank()
+        deckStatusText.visibility = if (showError) View.VISIBLE else View.GONE
+        deckPageDot0.visibility = if (showError) View.GONE else View.VISIBLE
+        deckPageDot1.visibility = if (showError) View.GONE else View.VISIBLE
+    }
+
+    private fun View.attachDeckPressAnimation(pressedScale: Float = 0.94f) {
+        setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate().cancel()
+                    v.animate().scaleX(pressedScale).scaleY(pressedScale).setDuration(50L).start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate().cancel()
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(90L).start()
+                }
+            }
+            false
+        }
+    }
+
+    private fun buildDeckAirconPage(context: android.content.Context): FrameLayout = FrameLayout(context).apply {
+        val tileFill = 0xFF1A1B1F.toInt()
+        val tileBorder = 0xFF2A2C33.toInt()
+        val tileRadius = 18f
+        val keySize = 132
+        val gap = 18
+        val startX = 114
+        val startY = 24
+        val step = keySize + gap
+        val span3 = keySize * 3 + gap * 2 // 432
+
+        // Row 0: Status card (3 cols) | Fan (1 col) | Power/Stop (1 col)
+        val statusCard = FrameLayout(context).apply {
+            background = roundedBg(tileFill, tileRadius, tileBorder, 1)
+        }
+        airconStateText = label(getString(R.string.aircon_loading), 24, true).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setTextColor(0xFFE5E7EB.toInt())
+        }
+        statusCard.place(airconStateText, 22, 26, 316, 40)
+        airconTempDetailText = label("", 16).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setTextColor(0xFF9CA3AF.toInt())
+        }
+        statusCard.place(airconTempDetailText, 22, 70, 316, 32)
+
+        val refreshBtn = TextView(context).apply {
+            text = "↻"
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, 26f)
+            setTextColor(0xFFB0B6C2.toInt())
+            contentDescription = getString(R.string.aircon_refresh)
+            isClickable = true
+            isFocusable = true
+            attachDeckPressAnimation(0.86f)
+            setOnClickListener { refreshAirconUi() }
+        }
+        statusCard.place(refreshBtn, 358, 40, 52, 52)
+        place(statusCard, startX, startY, span3, keySize)
+
+        airconFanBtn = TextView(context).apply {
+            text = "${getString(R.string.aircon_fan_label)}\n--"
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, 19f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(0xFFE5E7EB.toInt())
+            background = roundedBg(tileFill, tileRadius, tileBorder, 1)
+            setLineSpacing(2f, 1.15f)
+            isClickable = true
+            isFocusable = true
+            attachDeckPressAnimation()
+            setOnClickListener {
+                val cur = currentAirconStatus?.fanSpeed ?: AirconFanSpeed.AUTO
+                sendAirconUpdate(fanSpeed = cur.next())
+            }
+        }
+        place(airconFanBtn, startX + step * 3, startY, keySize, keySize)
+
+        airconPowerBtn = TextView(context).apply {
+            text = getString(R.string.aircon_power_on)
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, 21f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(0xFFE5E7EB.toInt())
+            background = roundedBg(tileFill, tileRadius, tileBorder, 1)
+            isClickable = true
+            isFocusable = true
+            attachDeckPressAnimation()
+            setOnClickListener {
+                val targetPower = !(currentAirconStatus?.powerOn ?: false)
+                sendAirconUpdate(power = targetPower)
+            }
+        }
+        place(airconPowerBtn, startX + step * 4, startY, keySize, keySize)
+
+        // Row 1: [ - ] (1 col) | Target temp (3 cols) | [ + ] (1 col)
+        val row1Y = startY + step
+        val minusBtn = TextView(context).apply {
+            text = "−"
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, 44f)
+            setTextColor(0xFFE5E7EB.toInt())
+            background = roundedBg(tileFill, tileRadius, tileBorder, 1)
+            contentDescription = getString(R.string.aircon_temp_down)
+            isClickable = true
+            isFocusable = true
+            attachDeckPressAnimation()
+            setOnClickListener {
+                val cur = currentAirconStatus?.setTemperature ?: return@setOnClickListener
+                val next = (cur - 1).coerceIn(EchonetLiteCodec.MIN_TEMPERATURE, EchonetLiteCodec.MAX_TEMPERATURE)
+                if (next != cur) sendAirconUpdate(temperature = next)
+            }
+        }
+        place(minusBtn, startX, row1Y, keySize, keySize)
+
+        val tempCard = FrameLayout(context).apply {
+            background = roundedBg(tileFill, tileRadius, tileBorder, 1)
+        }
+        airconTargetTempText = label("--°C", 58, true).apply {
+            gravity = Gravity.CENTER
+            setTextColor(0xFFE5E7EB.toInt())
+        }
+        tempCard.addView(airconTargetTempText, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        place(tempCard, startX + step, row1Y, span3, keySize)
+
+        val plusBtn = TextView(context).apply {
+            text = "+"
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, 44f)
+            setTextColor(0xFFE5E7EB.toInt())
+            background = roundedBg(tileFill, tileRadius, tileBorder, 1)
+            contentDescription = getString(R.string.aircon_temp_up)
+            isClickable = true
+            isFocusable = true
+            attachDeckPressAnimation()
+            setOnClickListener {
+                val cur = currentAirconStatus?.setTemperature ?: return@setOnClickListener
+                val next = (cur + 1).coerceIn(EchonetLiteCodec.MIN_TEMPERATURE, EchonetLiteCodec.MAX_TEMPERATURE)
+                if (next != cur) sendAirconUpdate(temperature = next)
+            }
+        }
+        place(plusBtn, startX + step * 4, row1Y, keySize, keySize)
+
+        // Row 2: 5 mode buttons (1 col each, exact Page 1 grid)
+        val row2Y = startY + step * 2
+        val modeSpecs = listOf(
+            AirconMode.AUTO to R.string.aircon_mode_auto,
+            AirconMode.COOL to R.string.aircon_mode_cool,
+            AirconMode.HEAT to R.string.aircon_mode_heat,
+            AirconMode.DRY to R.string.aircon_mode_dry,
+            AirconMode.FAN to R.string.aircon_mode_fan,
+        )
+        airconModeBtns.clear()
+        modeSpecs.forEachIndexed { idx, (mode, labelRes) ->
+            val btn = TextView(context).apply {
+                text = getString(labelRes)
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, 21f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(0xFFE5E7EB.toInt())
+                background = roundedBg(tileFill, tileRadius, tileBorder, 1)
+                isClickable = true
+                isFocusable = true
+                attachDeckPressAnimation()
+                setOnClickListener { sendAirconUpdate(mode = mode) }
+            }
+            airconModeBtns[mode] = btn
+            place(btn, startX + idx * step, row2Y, keySize, keySize)
+        }
+    }
+
+    private fun setDeckPage(page: Int, animate: Boolean) {
+        val clamped = page.coerceIn(0, 1)
+        val changed = clamped != deckCurrentPage
+        deckCurrentPage = clamped
+        setDeckStatusError("")
+
+        deckPrevPageBtn.visibility = if (clamped == 1) View.VISIBLE else View.INVISIBLE
+        deckNextPageBtn.visibility = if (clamped == 0) View.VISIBLE else View.INVISIBLE
+
+        val lp0 = deckPageDot0.layoutParams as FrameLayout.LayoutParams
+        val lp1 = deckPageDot1.layoutParams as FrameLayout.LayoutParams
+        if (clamped == 0) {
+            lp0.width = 14; lp0.leftMargin = 464
+            lp1.width = 6; lp1.leftMargin = 484
+            deckPageDot0.background = roundedBg(0xFF9CA3AF.toInt(), 3f)
+            deckPageDot1.background = roundedBg(0xFF33363F.toInt(), 3f)
+        } else {
+            lp0.width = 6; lp0.leftMargin = 464
+            lp1.width = 14; lp1.leftMargin = 476
+            deckPageDot0.background = roundedBg(0xFF33363F.toInt(), 3f)
+            deckPageDot1.background = roundedBg(0xFF9CA3AF.toInt(), 3f)
+        }
+        deckPageDot0.layoutParams = lp0
+        deckPageDot1.layoutParams = lp1
+
+        val incoming = if (clamped == 0) deckGridPage else deckAirconPage
+        val outgoing = if (clamped == 0) deckAirconPage else deckGridPage
+        incoming.animate().cancel()
+        outgoing.animate().cancel()
+
+        if (!animate || !changed) {
+            incoming.alpha = 1f
+            incoming.translationX = 0f
+            incoming.visibility = View.VISIBLE
+            outgoing.visibility = View.GONE
+            outgoing.translationX = 0f
+        } else {
+            val dir = if (clamped == 1) 1f else -1f
+            incoming.alpha = 0f
+            incoming.translationX = 36f * dir
+            incoming.visibility = View.VISIBLE
+            incoming.animate().alpha(1f).translationX(0f).setDuration(180L).start()
+            outgoing.animate().alpha(0f).translationX(-24f * dir).setDuration(140L).withEndAction {
+                outgoing.visibility = View.GONE
+                outgoing.translationX = 0f
+                outgoing.alpha = 1f
+            }.start()
+        }
+
+        if (clamped == 1) {
+            refreshAirconUi()
+        }
+    }
+
+    private fun refreshAirconUi() {
+        if (airconBusy) return
+        airconBusy = true
+        setDeckStatusError("")
+        if (currentAirconStatus == null) {
+            airconStateText.text = getString(R.string.aircon_loading)
+        }
+        uiScope.launch {
+            try {
+                EchoMuseRuntime.fetchAirconStatus()
+                    .onSuccess { renderAirconStatus(it) }
+                    .onFailure {
+                        if (currentAirconStatus == null) {
+                            airconStateText.text = getString(R.string.aircon_title)
+                        }
+                        setDeckStatusError(getString(R.string.aircon_error_unavailable))
+                    }
+            } finally {
+                airconBusy = false
+            }
+        }
+    }
+
+    private fun sendAirconUpdate(
+        power: Boolean? = null,
+        mode: AirconMode? = null,
+        temperature: Int? = null,
+        fanSpeed: AirconFanSpeed? = null,
+    ) {
+        if (airconBusy) return
+        airconBusy = true
+        setDeckStatusError("")
+        uiScope.launch {
+            try {
+                EchoMuseRuntime.updateAircon(
+                    power = power,
+                    mode = mode,
+                    temperature = temperature,
+                    fanSpeed = fanSpeed,
+                )
+                    .onSuccess { renderAirconStatus(it) }
+                    .onFailure {
+                        setDeckStatusError(getString(R.string.aircon_error_unavailable))
+                    }
+            } finally {
+                airconBusy = false
+            }
+        }
+    }
+
+    private fun airconModeLabel(mode: AirconMode): String = when (mode) {
+        AirconMode.AUTO -> getString(R.string.aircon_mode_auto)
+        AirconMode.COOL -> getString(R.string.aircon_mode_cool)
+        AirconMode.HEAT -> getString(R.string.aircon_mode_heat)
+        AirconMode.DRY -> getString(R.string.aircon_mode_dry)
+        AirconMode.FAN -> getString(R.string.aircon_mode_fan)
+    }
+
+    private fun airconModeAccent(mode: AirconMode): Int = when (mode) {
+        AirconMode.AUTO -> 0xFF9AF4E3.toInt()
+        AirconMode.COOL -> 0xFF38BDF8.toInt()
+        AirconMode.HEAT -> 0xFFFB923C.toInt()
+        AirconMode.DRY -> 0xFF2DD4BF.toInt()
+        AirconMode.FAN -> 0xFFCBD5E1.toInt()
+    }
+
+    private fun renderAirconStatus(status: AirconStatus) {
+        currentAirconStatus = status
+        val tileFill = 0xFF1A1B1F.toInt()
+        val tileBorder = 0xFF2A2C33.toInt()
+        val tileRadius = 18f
+
+        val modeText = status.mode?.let(::airconModeLabel)
+        airconStateText.text = if (status.powerOn) {
+            listOfNotNull(modeText, getString(R.string.aircon_state_on)).joinToString(" ")
+        } else {
+            "${getString(R.string.aircon_title)} ${getString(R.string.aircon_state_off)}"
+        }
+        airconStateText.setTextColor(
+            if (status.powerOn) status.mode?.let(::airconModeAccent) ?: 0xFF9AF4E3.toInt()
+            else 0xFF9CA3AF.toInt(),
+        )
+
+        val details = buildList {
+            if (status.roomTemperature != null) add(getString(R.string.aircon_room_temp, status.roomTemperature))
+            if (status.outdoorTemperature != null) add(getString(R.string.aircon_outdoor_temp, status.outdoorTemperature))
+        }
+        airconTempDetailText.text = details.joinToString(" ・ ")
+
+        airconPowerBtn.text = getString(
+            if (status.powerOn) R.string.aircon_power_off else R.string.aircon_power_on,
+        )
+        airconPowerBtn.setTextColor(0xFFE5E7EB.toInt())
+        airconPowerBtn.background = roundedBg(tileFill, tileRadius, tileBorder, 1)
+
+        airconTargetTempText.text = status.setTemperature?.let { "${it}°C" } ?: "--°C"
+
+        airconModeBtns.forEach { (mode, btn) ->
+            val active = status.mode == mode && status.powerOn
+            if (active) {
+                val accent = airconModeAccent(mode)
+                btn.setTextColor(accent)
+                btn.background = roundedBg(0xFF26282F.toInt(), tileRadius, accent, 2)
+            } else if (status.mode == mode) {
+                btn.setTextColor(0xFFE5E7EB.toInt())
+                btn.background = roundedBg(0xFF202228.toInt(), tileRadius, 0xFF4B5563.toInt(), 1)
+            } else {
+                btn.setTextColor(0xFFE5E7EB.toInt())
+                btn.background = roundedBg(tileFill, tileRadius, tileBorder, 1)
+            }
+        }
+
+        val fanLabel = when (status.fanSpeed) {
+            AirconFanSpeed.AUTO -> getString(R.string.aircon_fan_auto)
+            AirconFanSpeed.LOW -> getString(R.string.aircon_fan_low)
+            AirconFanSpeed.MEDIUM -> getString(R.string.aircon_fan_medium)
+            AirconFanSpeed.HIGH -> getString(R.string.aircon_fan_high)
+            null -> "--"
+        }
+        airconFanBtn.text = "${getString(R.string.aircon_fan_label)}\n$fanLabel"
     }
 
     private fun openDeckOverlay() {
         walk.stop()
-        deckStatusText.text = ""
+        setDeckStatusError("")
+        setDeckPage(0, animate = false)
         val now = SystemClock.uptimeMillis()
         deckLastTouchMs = now
         deckNextShiftMs = now + DECK_SHIFT_INTERVAL_MS
@@ -1879,13 +2408,15 @@ class MainActivity : Activity() {
     }
 
     private fun updateClockText() {
-        if (!::clockTextView.isInitialized) return
+        if (!::clockHourView.isInitialized) return
         val now = LocalDateTime.now()
-        val timeText = TIME_FMT.format(now)
+        val hourText = HOUR_FMT.format(now)
+        val minText = MIN_FMT.format(now)
+        val secText = SEC_FMT.format(now)
         val dateText = DateTimeFormatter.ofPattern(getString(R.string.standby_date_pattern), Locale.getDefault()).format(now)
-        if (clockTextView.text.toString() != timeText) {
-            clockTextView.text = timeText
-        }
+        if (clockHourView.text.toString() != hourText) clockHourView.text = hourText
+        if (clockMinuteView.text.toString() != minText) clockMinuteView.text = minText
+        if (clockSecondView.text.toString() != secText) clockSecondView.text = secText
         if (dateTextView.text.toString() != dateText) {
             dateTextView.text = dateText
         }

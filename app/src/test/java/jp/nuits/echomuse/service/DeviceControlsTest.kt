@@ -53,6 +53,8 @@ class DeviceControlsTest {
         assertTrue(guide.contains("echomuse.speak"))
         assertTrue(guide.contains("display.status"))
         assertTrue(guide.contains("display.set_night_mode"))
+        assertTrue(guide.contains("aircon.status"))
+        assertTrue(guide.contains("aircon.set"))
         assertTrue(guide.contains("sdk_version"))
         assertTrue(guide.contains("sound.play"))
 
@@ -66,6 +68,8 @@ class DeviceControlsTest {
                 "display.card",
                 "display.status",
                 "display.set_night_mode",
+                "aircon.status",
+                "aircon.set",
                 "audio.set_volume",
                 "display.set_brightness",
                 "media.play",

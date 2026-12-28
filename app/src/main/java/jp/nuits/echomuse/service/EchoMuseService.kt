@@ -254,6 +254,7 @@ object EchoMuseRuntime {
     private var irodoriTtsStore: IrodoriTtsStore? = null
     private var weatherLocationStore: WeatherLocationStore? = null
     private var deckStore: DeckStore? = null
+    internal var airconTransport: AirconTransport? = null
     private var lightSensorListener: SensorEventListener? = null
     private var nightDimTimerJob: Job? = null
     internal var nightDimController: NightDimController = NightDimController(
@@ -457,6 +458,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
 - Use `audio.set_volume` for media volume and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
 - Use `display.set_night_mode` (optional: `mode` auto/night/day, `night_percent` 0-100, `dark_lux`, `bright_lux`) to switch auto/night/day or tune night dimming without extra permissions. For "use current room brightness as threshold", read `ambient_lux` via `display.status` and adjust `dark_lux`/`bright_lux`.
+- Supports `aircon.status` and `aircon.set` (optional: `power` on/off, `mode` auto/cool/heat/dry/fan, `temperature` 16-30, `fan_speed` auto/low/medium/high) for the local Panasonic Eolia air conditioner via ECHONET Lite. Include `power="on"` when asked to turn on heating/cooling at a temperature.
 - Use `media.play`, `media.pause`, `media.next`, `media.previous`, and `media.now_playing` for the active Android media player. Use pause for stop requests. These commands cannot launch a player.
 - On permission_required, explain the requested access and ask the user to allow it and return to Echo Muse. On permission_pending, wait for the user. Do not repeat the command or claim success. The device retries once on return and displays the result locally."""
 
@@ -477,6 +479,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             }
             if (deckStore == null) {
                 deckStore = DeckStore(ctx)
+            }
+            if (airconTransport == null) {
+                val airconStore = AirconStore(File(storeDir ?: File(ctx.filesDir, "musegadget"), "aircon.json"))
+                airconTransport = EchonetAirconClient(ctx, airconStore)
             }
             if (lightSensorListener == null) {
                 val sensorManager = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -587,6 +593,36 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     suspend fun triggerDeckAction(actionId: String): DeckResult =
         withContext(Dispatchers.IO) {
             DeckClient.trigger(getDeckConfig(), actionId)
+        }
+
+    internal fun setAirconTransportForTest(transport: AirconTransport?) {
+        airconTransport = transport
+    }
+
+    suspend fun fetchAirconStatus(): Result<AirconStatus> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val transport = airconTransport ?: error("Air conditioner control is not initialized")
+                transport.fetchStatus()
+            }
+        }
+
+    suspend fun updateAircon(
+        power: Boolean? = null,
+        mode: AirconMode? = null,
+        temperature: Int? = null,
+        fanSpeed: AirconFanSpeed? = null,
+    ): Result<AirconStatus> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val transport = airconTransport ?: error("Air conditioner control is not initialized")
+                transport.setState(
+                    power = power,
+                    mode = mode,
+                    temperature = temperature,
+                    fanSpeed = fanSpeed,
+                )
+            }
         }
 
     fun getIrodoriTtsConfig(): IrodoriTtsConfig =
@@ -3193,6 +3229,20 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     "bright_lux" to Parameter(JsonType.INTEGER, "Lux threshold at or above which auto mode brightens (1 to 10000, > dark_lux)."),
                 ),
             ) { params -> invokeGuarded("display.set_night_mode", params) },
+            Command(
+                name = "aircon.status",
+                description = "Get Panasonic Eolia air conditioner status (power, mode, set_temperature, room_temperature, outdoor_temperature, fan_speed) over local ECHONET Lite.",
+            ) { params -> invokeGuarded("aircon.status", params) },
+            Command(
+                name = "aircon.set",
+                description = "Control the local Panasonic Eolia air conditioner over ECHONET Lite. Provide one or more optional fields.",
+                optional = mapOf(
+                    "power" to Parameter(JsonType.STRING, "Power state: on or off."),
+                    "mode" to Parameter(JsonType.STRING, "Mode: auto, cool, heat, dry, or fan."),
+                    "temperature" to Parameter(JsonType.INTEGER, "Target temperature in Celsius (16 to 30)."),
+                    "fan_speed" to Parameter(JsonType.STRING, "Fan speed: auto, low, medium, or high."),
+                ),
+            ) { params -> invokeGuarded("aircon.set", params) },
         ) + chatCommands(session, ownerKey) + MediaControls.descriptions.map { (name, description) ->
             Command(name = name, description = description) { params -> invokeGuarded(name, params) }
         }
@@ -3281,6 +3331,22 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     throw CommandFailure("unpaired", "unpaired")
                 }
                 nightDimController.updateFromCommand(params).toJson()
+            }
+            "aircon.status" -> {
+                if (ownerKey == null || store?.matchesPairing(ownerKey) != true) {
+                    throw CommandFailure("unpaired", "unpaired")
+                }
+                val transport = airconTransport
+                    ?: throw CommandFailure("unavailable", "Air conditioner control unavailable.")
+                AirconCommandHandler(transport).status()
+            }
+            "aircon.set" -> {
+                if (ownerKey == null || store?.matchesPairing(ownerKey) != true) {
+                    throw CommandFailure("unpaired", "unpaired")
+                }
+                val transport = airconTransport
+                    ?: throw CommandFailure("unavailable", "Air conditioner control unavailable.")
+                AirconCommandHandler(transport).set(params)
             }
             "echomuse.health" -> {
                 val rt = Runtime.getRuntime()
