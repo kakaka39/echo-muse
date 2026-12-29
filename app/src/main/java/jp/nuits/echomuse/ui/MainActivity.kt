@@ -85,11 +85,11 @@ import jp.nuits.echomuse.service.MediaAccessService
 import jp.nuits.echomuse.service.NightDimBrightness
 import jp.nuits.echomuse.service.NightDimMode
 import jp.nuits.echomuse.service.ScreenStage
+import jp.nuits.echomuse.service.WakeTest
 import jp.nuits.echomuse.service.WeatherKind
 import jp.nuits.echomuse.service.WeatherLocation
 import jp.nuits.muse.protocol.AvatarAssets
 import jp.nuits.muse.protocol.GadgetStateStore
-import jp.nuits.muse.wakeword.WakeSensitivity
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -278,6 +278,7 @@ class MainActivity : Activity() {
     private lateinit var callContainer: FrameLayout
     private lateinit var setupContainer: FrameLayout
     private lateinit var settingsOverlay: FrameLayout
+    private lateinit var settingsList: FrameLayout
     private lateinit var deckOverlay: FrameLayout
     private lateinit var deckContentLayer: FrameLayout
     private lateinit var deckGridPage: FrameLayout
@@ -379,7 +380,14 @@ class MainActivity : Activity() {
     private lateinit var chatLabel: TextView
     private var chatDialog: AlertDialog? = null
     private lateinit var modeButtons: List<TextView>
-    private lateinit var sensitivityButtons: Map<WakeSensitivity, TextView>
+    private lateinit var sensitivityRow: LinearLayout
+    private lateinit var sensitivityValue: TextView
+    private lateinit var tuning: WakeTuning
+    private val wakePresets = mapOf(
+        WakeTest.LOW to R.string.settings_sensitivity_low,
+        WakeTest.DEFAULT to R.string.settings_sensitivity_default,
+        WakeTest.HIGH to R.string.settings_sensitivity_high,
+    )
 
     private var userScrolledUp = false
     private var lastAutoScrollResetJob: Job? = null
@@ -520,7 +528,11 @@ class MainActivity : Activity() {
             return
         }
         if (::settingsOverlay.isInitialized && settingsOverlay.visibility == View.VISIBLE) {
-            closeSettingsOverlay()
+            if (::tuning.isInitialized && tuning.visibility == View.VISIBLE) {
+                EchoMuseRuntime.endWakeTuning()
+            } else {
+                closeSettingsOverlay()
+            }
             return
         }
         val st = EchoMuseRuntime.state.value
@@ -545,6 +557,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        if (EchoMuseRuntime.state.value.wakeTuning) EchoMuseRuntime.endWakeTuning()
         EchoMuseRuntime.commandPermissions.openSettings = null
         resumed = false
         super.onPause()
@@ -606,7 +619,13 @@ class MainActivity : Activity() {
         callContainer = buildCallLayout()
         setupContainer = buildSetupLayout()
         suspendedPanel = buildSuspendedLayout()
-        settingsOverlay = buildSettingsOverlay()
+        settingsList = buildSettingsList()
+        tuning = WakeTuning()
+        settingsOverlay = FrameLayout(this).apply {
+            visibility = View.GONE
+            addView(settingsList, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(tuning, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
         deckOverlay = buildDeckOverlay()
 
         perimeterView = PerimeterFrameView(this)
@@ -1150,10 +1169,12 @@ class MainActivity : Activity() {
         place(actions, 40, 380, 880, 60)
     }
 
-    private fun buildSettingsOverlay() = FrameLayout(this).apply {
-        val overlay = this
+    private fun settingsButtonBackground() = roundedBg(0xFF415576.toInt(), 24f, 0xFF7389A9.toInt(), 2)
+    private fun settingsPanel() = FrameLayout(this).apply { background = roundedBg(0xFF253555.toInt(), 22f) }
+    private fun formatThreshold(value: Int) = String.format(Locale.ROOT, "%.2f", value / 100f)
+
+    private fun buildSettingsList() = FrameLayout(this).apply {
         setBackgroundColor(0xFF11172E.toInt())
-        visibility = View.GONE
         isClickable = true
         place(label(getString(R.string.settings_title), 30, true).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
@@ -1204,31 +1225,23 @@ class MainActivity : Activity() {
             }
         }
         modes.option(getString(R.string.settings_action_tts)) {
-            overlay.visibility = View.GONE
+            settingsOverlay.visibility = View.GONE
             showIrodoriTtsDialog()
         }
         val weather = row(getString(R.string.settings_row_weather))
         weatherLocationStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
         weather.addView(weatherLocationStatus)
         weather.option(getString(R.string.settings_action_change)) {
-            overlay.visibility = View.GONE
+            settingsOverlay.visibility = View.GONE
             showWeatherLocationDialog()
         }
         val deck = row(getString(R.string.settings_row_deck))
         deckStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
         deck.addView(deckStatus)
         deck.option(getString(R.string.deck_settings)) {
-            overlay.visibility = View.GONE
+            settingsOverlay.visibility = View.GONE
             showDeckConfigDialog()
         }
-        wakeSwitch = android.widget.Switch(context).apply {
-            contentDescription = getString(R.string.cd_wake_listening)
-            thumbTintList = android.content.res.ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(mint, Color.LTGRAY))
-            switchMinWidth = 70
-            setOnClickListener { EchoMuseRuntime.setWakeWordEnabled(isChecked) }
-        }
-        row(getString(R.string.settings_row_wake)).addView(wakeSwitch, 80, 60)
         val peekRow = row(getString(R.string.settings_row_peek))
         peekSwitch = android.widget.Switch(context).apply {
             contentDescription = getString(R.string.settings_row_peek)
@@ -1240,30 +1253,215 @@ class MainActivity : Activity() {
         peekRow.addView(peekSwitch, 80, 60)
         peekRow.option(getString(R.string.settings_peek_test)) {
             setStandbyCircleAvatarHidden(hidden = true, animate = false)
-            overlay.visibility = View.GONE
+            settingsOverlay.visibility = View.GONE
             standbyPeekView.post { triggerStandbyPeek(force = true, animateCircleFadeOut = false) }
         }
-        val sensitivity = row(getString(R.string.settings_row_sensitivity))
-        sensitivityButtons = mapOf(
-            WakeSensitivity.LOW to getString(R.string.settings_sensitivity_low),
-            WakeSensitivity.DEFAULT to getString(R.string.settings_sensitivity_default),
-            WakeSensitivity.HIGH to getString(R.string.settings_sensitivity_high),
-        ).mapValues { (level, name) ->
-            sensitivity.option(name) { EchoMuseRuntime.setWakeSensitivity(level) }
+        wakeSwitch = android.widget.Switch(context).apply {
+            contentDescription = getString(R.string.cd_wake_listening)
+            thumbTintList = android.content.res.ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(mint, Color.LTGRAY))
+            switchMinWidth = 70
+            setOnClickListener { EchoMuseRuntime.setWakeWordEnabled(isChecked) }
         }
+        row(getString(R.string.settings_row_wake)).addView(wakeSwitch, 80, 60)
+        sensitivityRow = row(getString(R.string.settings_row_sensitivity))
+        val openTuning = View.OnClickListener {
+            if (!EchoMuseRuntime.beginWakeTuning()) {
+                Toast.makeText(context, R.string.tune_unavailable, Toast.LENGTH_SHORT).show()
+            }
+        }
+        sensitivityValue = label("", 19, true).apply {
+            minWidth = 128
+            setPadding(24, 0, 14, 0)
+            background = settingsButtonBackground()
+            val chevron = getDrawable(R.drawable.ic_next)!!.mutate().apply {
+                setTint(mint)
+                setBounds(0, 0, 26, 26)
+            }
+            compoundDrawablePadding = 12
+            setCompoundDrawables(null, null, chevron, null)
+            setOnClickListener(openTuning)
+        }
+        sensitivityRow.addView(sensitivityValue, WRAP_CONTENT, 48)
+        sensitivityRow.setOnClickListener(openTuning)
         val pairing = row(getString(R.string.settings_row_pairing))
         pairStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
         pairing.addView(pairStatus)
         pairing.option(getString(R.string.settings_action_repair)) {
-            overlay.visibility = View.GONE
+            settingsOverlay.visibility = View.GONE
             EchoMuseRuntime.openSetupStep(2)
         }
         val token = row(getString(R.string.settings_row_token))
         tokenStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
         token.addView(tokenStatus)
         token.option(getString(R.string.settings_action_change)) {
-            overlay.visibility = View.GONE
+            settingsOverlay.visibility = View.GONE
             showTokenInputDialog()
+        }
+    }
+
+    private inner class WakeTuning : FrameLayout(this@MainActivity) {
+        private val secondary = 0xFFDFE9FF.toInt()
+        private val amber = 0xFFFFCF87.toInt()
+        private var draft = WakeTest.DEFAULT
+        private val status = label("", 25, true).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        private val hint = caption()
+        private val score = label("", 26, true)
+        private val thresholdTitle = caption(Gravity.END)
+        private val threshold = label("", 27, true)
+        private val chart = WakeScoreChart(context)
+        private val raw = caption(Gravity.END)
+        private val current = label("", 26, true)
+        private val note = caption()
+        private val save = button(getString(R.string.tune_save)) { EchoMuseRuntime.endWakeTuning(draft) }
+        private val test = button("") { EchoMuseRuntime.startWakeTest(draft) }
+        private val choices = wakePresets.mapValues { (cutoff, title) ->
+            button(getString(title)) { changeTo(cutoff) }
+        }
+        private val decrease = button("−", 30) { changeTo(draft - 1) }
+        private val increase = button("+", 30) { changeTo(draft + 1) }
+
+        private fun caption(align: Int = Gravity.START) = label("", 17).apply {
+            gravity = align or Gravity.CENTER_VERTICAL
+            setTextColor(secondary)
+        }
+
+        private fun button(title: String, size: Int = 20, action: () -> Unit) = label(title, size, true).apply {
+            background = settingsButtonBackground()
+            maxLines = 1
+            setOnClickListener { action() }
+        }
+
+        private fun TextView.selectOption(selected: Boolean) {
+            if (tag == selected) return
+            tag = selected
+            isSelected = selected
+            setTextColor(if (selected) ink else Color.WHITE)
+            background = if (selected) roundedBg(mint, 24f) else settingsButtonBackground()
+        }
+
+        init {
+            visibility = View.GONE
+            isClickable = true
+            setBackgroundColor(0xFF0B1123.toInt())
+            place(roundButton(R.drawable.ic_back, getString(R.string.tune_back)) {
+                EchoMuseRuntime.endWakeTuning()
+            }.apply { background = roundedBg(0xFF314161.toInt(), 27f) }, 40, 11, 54, 54)
+            place(label(getString(R.string.tune_title), 30, true).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            }, 112, 8, 650, 60)
+            save.selectOption(true)
+            place(save, 808, 12, 112, 52)
+
+            val trial = settingsPanel()
+            place(trial, 20, 76, 376, 236)
+            trial.place(status, 20, 20, 336, 52)
+            trial.place(hint, 20, 72, 336, 56)
+            test.icon(R.drawable.ic_mic, 26)
+            test.setPadding(32, 0, 32, 0)
+            trial.addView(test, FrameLayout.LayoutParams(WRAP_CONTENT, 58, Gravity.CENTER_HORIZONTAL).apply {
+                topMargin = 149
+            })
+
+            val results = settingsPanel()
+            place(results, 408, 76, 532, 236)
+            results.place(caption().apply {
+                text = getString(R.string.tune_score)
+                setTextColor(mint)
+            }, 20, 10, 94, 40)
+            results.place(score, 114, 10, 100, 40)
+            thresholdTitle.setTextColor(amber)
+            results.place(thresholdTitle, 222, 10, 210, 40)
+            results.place(threshold, 434, 10, 82, 40)
+            results.place(chart, 20, 55, 492, 129)
+            results.place(caption().apply { text = getString(R.string.tune_mean) }, 20, 189, 280, 36)
+            results.place(raw, 300, 189, 212, 36)
+
+            val adjustment = settingsPanel()
+            place(adjustment, 20, 324, 920, 136)
+            adjustment.place(label(getString(R.string.tune_sensitivity), 22, true).apply {
+                setTextColor(mint)
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            }, 20, 18, 116, 56)
+            choices.values.forEachIndexed { i, choice -> adjustment.place(choice, 144 + 108 * i, 20, 96, 52) }
+            adjustment.place(label(getString(R.string.tune_threshold), 22, true).apply {
+                setTextColor(mint)
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            }, 480, 18, 184, 56)
+            decrease.contentDescription = getString(R.string.tune_decrease)
+            increase.contentDescription = getString(R.string.tune_increase)
+            adjustment.place(decrease, 684, 18, 56, 56)
+            adjustment.place(current, 740, 18, 104, 56)
+            adjustment.place(increase, 844, 18, 56, 56)
+            adjustment.place(note, 20, 82, 880, 44)
+        }
+
+        private fun TextView.enable(enabled: Boolean) {
+            isEnabled = enabled
+            alpha = if (enabled) 1f else 0.45f
+        }
+
+        private fun changeTo(cutoff: Int) {
+            draft = cutoff.coerceIn(WakeTest.MIN_THRESHOLD, WakeTest.MAX_THRESHOLD)
+            render(EchoMuseRuntime.state.value)
+        }
+
+        fun render(st: EchoMuseUiState) {
+            if (visibility != View.VISIBLE) {
+                draft = st.wakeThreshold
+                visibility = View.VISIBLE
+            }
+            val trial = st.wakeTest
+            val running = trial?.running == true
+            val failed = trial?.failed == true
+            val result = trial?.takeUnless { running || failed }
+            val changed = result != null && result.threshold != draft
+            val color = if (failed || result?.detected == false) amber else mint
+            status.setTextColor(color)
+            status.setText(when {
+                running -> R.string.tune_speak
+                failed -> R.string.tune_failed
+                result == null -> R.string.tune_ready
+                result.detected -> R.string.tune_hit
+                else -> R.string.tune_miss
+            })
+            status.icon(when {
+                failed || result?.detected == false -> R.drawable.ic_missed
+                result?.detected == true -> R.drawable.ic_detected
+                else -> R.drawable.ic_mic
+            }, 32, color)
+            hint.setText(when {
+                failed -> R.string.tune_failed_hint
+                changed -> R.string.tune_changed
+                else -> R.string.tune_hint
+            })
+            test.setText(when {
+                running -> R.string.tune_testing
+                trial == null -> R.string.tune_start
+                else -> R.string.tune_retry
+            })
+            val testedThreshold = result?.threshold ?: draft
+            score.text = result?.let { String.format(Locale.ROOT, "%.4f", it.peakMean) } ?: "—"
+            raw.text = getString(R.string.tune_raw, result?.let { String.format(Locale.ROOT, "%.3f", it.peakScore) } ?: "—")
+            thresholdTitle.setText(if (changed) R.string.tune_previous else R.string.tune_threshold)
+            threshold.text = formatThreshold(testedThreshold)
+            chart.show(result?.means.orEmpty(), testedThreshold)
+            current.text = formatThreshold(draft)
+            choices.forEach { (level, choice) ->
+                choice.selectOption(level == draft)
+                choice.enable(!running)
+            }
+            test.enable(!running)
+            save.enable(!running)
+            decrease.enable(!running && draft > WakeTest.MIN_THRESHOLD)
+            increase.enable(!running && draft < WakeTest.MAX_THRESHOLD)
+            val sensitive = draft < WakeTest.HIGH
+            note.setTextColor(if (sensitive) amber else secondary)
+            note.icon(R.drawable.ic_info, 22, if (sensitive) amber else secondary)
+            note.setText(if (sensitive) R.string.tune_warning else R.string.tune_note)
         }
     }
 
@@ -1835,6 +2033,7 @@ class MainActivity : Activity() {
     }
 
     private fun closeSettingsOverlay(triggerPeek: Boolean = true) {
+        if (EchoMuseRuntime.state.value.wakeTuning) EchoMuseRuntime.endWakeTuning()
         val shouldPeek = triggerPeek && ::standbyPeekView.isInitialized && willPeekOnReturn()
         if (shouldPeek) {
             setStandbyCircleAvatarHidden(hidden = true, animate = false)
@@ -2464,12 +2663,15 @@ class MainActivity : Activity() {
 
     private fun renderState(st: EchoMuseUiState) {
         val stage = st.effectiveStage
-        if (stage != ScreenStage.STANDBY || !st.isPaired) chatDialog?.dismiss()
+        if (stage != ScreenStage.STANDBY || !st.isPaired) {
+            chatDialog?.dismiss()
+            settingsOverlay.visibility = View.GONE
+            if (st.wakeTuning) EchoMuseRuntime.endWakeTuning()
+        }
         if (stage != lastRenderedStage) {
             lastRenderedStage = stage
             applyImmersiveFullscreen()
             if (stage == ScreenStage.CALL) {
-                settingsOverlay.visibility = View.GONE
                 if (::deckOverlay.isInitialized && deckOverlay.visibility == View.VISIBLE) {
                     closeDeckOverlay(triggerPeek = false)
                 }
@@ -2738,6 +2940,12 @@ class MainActivity : Activity() {
     }
 
     private fun renderSettings(st: EchoMuseUiState) {
+        settingsList.visibility = if (st.wakeTuning) View.GONE else View.VISIBLE
+        if (st.wakeTuning) {
+            tuning.render(st)
+            return
+        }
+        tuning.visibility = View.GONE
         fun TextView.selectOption(selected: Boolean) {
             if (tag == selected) return
             tag = selected
@@ -2754,7 +2962,11 @@ class MainActivity : Activity() {
         chatButton.isEnabled = st.isPaired && st.chats != null
         wakeSwitch.isChecked = st.wakeWordEnabled
         peekSwitch.isChecked = st.peekEnabled
-        sensitivityButtons.forEach { (level, button) -> button.selectOption(level == st.wakeSensitivity) }
+        sensitivityRow.isEnabled = st.wakeWordEnabled
+        sensitivityRow.alpha = if (st.wakeWordEnabled) 1f else 0.45f
+        sensitivityValue.isEnabled = st.wakeWordEnabled
+        sensitivityValue.text = wakePresets[st.wakeThreshold]?.let { getString(it) }
+            ?: getString(R.string.settings_sensitivity_custom, formatThreshold(st.wakeThreshold))
         val activeMode = when {
             st.sttChatModeEnabled -> 2
             st.videoCallEnabled -> 1

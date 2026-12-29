@@ -101,7 +101,6 @@ import jp.nuits.muse.rtc.RealtimeVideoCall
 import jp.nuits.muse.rtc.VideoCallEvent
 import jp.nuits.muse.video.AndroidH264SurfaceDecoder
 import jp.nuits.muse.wakeword.PreRollFrameBuffer
-import jp.nuits.muse.wakeword.WakeSensitivity
 import jp.nuits.muse.wakeword.WakeWordBacklogException
 import jp.nuits.muse.wakeword.WakeWordDetector
 import org.json.JSONArray
@@ -158,7 +157,9 @@ data class EchoMuseUiState(
     val pairingStatusText: String = "",
     val wakeWordEnabled: Boolean = true,
     val peekEnabled: Boolean = true,
-    val wakeSensitivity: WakeSensitivity = WakeSensitivity.DEFAULT,
+    val wakeThreshold: Int = WakeTest.DEFAULT,
+    val wakeTuning: Boolean = false,
+    val wakeTest: WakeTest? = null,
     val wakeListeningActive: Boolean = false,
     val hardwareMicMuted: Boolean = false,
     val micRms: Int = 0,
@@ -523,6 +524,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 .getBoolean("stt_chat_mode", false)
             val savedPeek = ctx.getSharedPreferences("echomuse_prefs", Context.MODE_PRIVATE)
                 .getBoolean("peek_enabled", true)
+            val savedWakeThreshold = ctx.getSharedPreferences("echomuse_prefs", Context.MODE_PRIVATE)
+                .getInt("wake_threshold", WakeTest.DEFAULT)
+                .coerceIn(WakeTest.MIN_THRESHOLD, WakeTest.MAX_THRESHOLD)
             val ttsConfigured = irodoriTtsStore?.load()?.isConfigured == true
             val weatherLoc = weatherLocationStore?.load() ?: WeatherLocation.DEFAULT
             val isDeckConfigured = deckStore?.load()?.isConfigured == true
@@ -531,6 +535,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     sttChatModeEnabled = savedStt,
                     videoCallEnabled = if (savedStt) false else it.videoCallEnabled,
                     peekEnabled = savedPeek,
+                    wakeThreshold = savedWakeThreshold,
                     irodoriTtsConfigured = ttsConfigured,
                     weatherLocationName = weatherLoc.name.substringBefore(" (").ifBlank { weatherLoc.name },
                     deckConfigured = isDeckConfigured,
@@ -815,7 +820,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     fun setWakeWordEnabled(enabled: Boolean) {
         if (enabled) wakePausedForEnd.set(null)
-        _state.update { it.copy(wakeWordEnabled = enabled).clearEndWarning() }
+        _state.update { it.copy(wakeWordEnabled = enabled, wakeTuning = false, wakeTest = null).clearEndWarning() }
         detectorResetRequested.set(true)
     }
 
@@ -825,10 +830,43 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             ?.edit()?.putBoolean("peek_enabled", enabled)?.apply()
     }
 
-    fun setWakeSensitivity(next: WakeSensitivity) {
-        if (_state.value.wakeSensitivity == next) return
-        _state.update { it.copy(wakeSensitivity = next) }
-        restartAudioLoop()
+    fun beginWakeTuning(): Boolean = synchronized(callLock) {
+        val state = _state.value
+        if (isCallActive || !state.wakeWordEnabled || state.effectiveStage != ScreenStage.STANDBY) {
+            return false
+        }
+        _state.update { it.copy(wakeTuning = true, wakeTest = null, wakeListeningActive = false) }
+        detectorResetRequested.set(true)
+        true
+    }
+
+    fun startWakeTest(threshold: Int) {
+        val clamped = threshold.coerceIn(WakeTest.MIN_THRESHOLD, WakeTest.MAX_THRESHOLD)
+        val request = WakeTest(clamped)
+        synchronized(callLock) {
+            if (!_state.value.wakeTuning || _state.value.wakeTest?.running == true) return
+            _state.update { it.copy(wakeTest = request) }
+        }
+        // A stalled or unavailable microphone must not leave the screen waiting forever.
+        scope.launch {
+            delay(5000L)
+            _state.update { it.finishWakeTest(request, request.copy(running = false, failed = true)) }
+        }
+    }
+
+    fun endWakeTuning(threshold: Int? = null) {
+        synchronized(callLock) {
+            if (!_state.value.wakeTuning) return
+            val clamped = threshold?.coerceIn(WakeTest.MIN_THRESHOLD, WakeTest.MAX_THRESHOLD)
+            if (clamped != null) {
+                appContext?.getSharedPreferences("echomuse_prefs", Context.MODE_PRIVATE)
+                    ?.edit()?.putInt("wake_threshold", clamped)?.apply()
+            }
+            _state.update {
+                it.copy(wakeTuning = false, wakeTest = null, wakeThreshold = clamped ?: it.wakeThreshold)
+            }
+            detectorResetRequested.set(true)
+        }
     }
 
     private fun applyNightDimSnapshot(snap: NightDimSnapshot) {
@@ -1179,7 +1217,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         val destination = threadId ?: chats?.threadId
         val callGen: Long
         synchronized(callLock) {
-            if (activeCallGen != 0L || closingCallJob?.isCompleted == false) {
+            if (_state.value.wakeTuning || activeCallGen != 0L || closingCallJob?.isCompleted == false) {
                 return false
             }
             if (SystemClock.elapsedRealtime() < _state.value.postHangupGuardUntilElapsedMs) {
@@ -3389,21 +3427,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
-    private fun restartAudioLoop() {
-        val prev = audioLoopJob
-        audioLoopJob = null
-        ensureAudioLoop(waitForPrevious = prev)
-    }
-
-    private fun ensureAudioLoop(waitForPrevious: Job? = null) {
+    private fun ensureAudioLoop() {
         if (audioLoopJob?.isActive == true) return
         audioLoopJob = scope.launch {
-            if (waitForPrevious != null) {
-                try {
-                    waitForPrevious.cancelAndJoin()
-                } catch (_: Exception) {
-                }
-            }
             while (isActive) {
                 if (!_state.value.hasMicPermission) {
                     _state.update { it.copy(wakeListeningActive = false) }
@@ -3413,14 +3439,15 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 var record: AudioRecord? = null
                 var detector: WakeWordDetector? = null
                 try {
-                    val sensitivity = _state.value.wakeSensitivity
-                    detector = WakeWordDetector(sensitivity)
+                    detector = WakeWordDetector()
                     record = AndroidMic24kCapture().openRecord()
                     record.startRecording()
 
                     val frameShorts = ShortArray(RealtimeVoiceCall.FRAME_SAMPLES)
                     var zeroFrames = 0
                     var consecutiveReadErrors = 0
+                    var appliedThreshold = -1
+                    var measurement: WakeMeasurement? = null
 
                     while (isActive && _state.value.hasMicPermission) {
                         var readTotal = 0
@@ -3474,13 +3501,21 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                             }
                         }
 
-                        if (detectorResetRequested.compareAndSet(true, false)) {
-                            detector.reset()
+                        val curState = _state.value
+                        val request = curState.wakeTest?.takeIf { it.running }
+                        val targetThreshold = request?.threshold ?: curState.wakeThreshold
+                        val resetRequested = detectorResetRequested.compareAndSet(true, false)
+                        if (resetRequested ||
+                            appliedThreshold != targetThreshold ||
+                            measurement?.request !== request
+                        ) {
+                            detector.resetWithThreshold(targetThreshold / 100f)
+                            appliedThreshold = targetThreshold
+                            measurement = request?.let { WakeMeasurement(it) }
                         }
 
-                        val inCooldown = nowElapsed < _state.value.postHangupGuardUntilElapsedMs
-                        val curState = _state.value
-                        val shouldDetect = !callActive && closingCallJob?.isCompleted != false &&
+                        val inCooldown = nowElapsed < curState.postHangupGuardUntilElapsedMs
+                        val shouldDetect = !curState.wakeTuning && !callActive && closingCallJob?.isCompleted != false &&
                             wakePausedForEnd.get() == null &&
                             !inCooldown &&
                             curState.wakeWordEnabled &&
@@ -3490,8 +3525,21 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                             !hwMuted
 
                         var woke = false
-                        if (shouldDetect) {
-                            woke = detector.feed24k(frameShorts, readTotal)
+                        if (shouldDetect || measurement != null) {
+                            val hit = detector.feed24k(frameShorts, readTotal)
+                            val test = measurement
+                            if (test != null) {
+                                val result = when {
+                                    hwMuted || callActive -> test.request.copy(running = false, failed = true)
+                                    test.append(detector.takePeakWindowMean(), hit) -> test.result(detector.takePeakScore())
+                                    else -> null
+                                }
+                                if (result != null) {
+                                    _state.update { it.finishWakeTest(test.request, result) }
+                                }
+                            } else {
+                                woke = hit
+                            }
                         }
 
                         val cur = _state.value

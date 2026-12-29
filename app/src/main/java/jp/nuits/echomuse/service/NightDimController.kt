@@ -49,10 +49,10 @@ data class DisplayDimStyle(
 
 object NightDimBrightness {
     const val CALL_NIGHT_BRIGHTNESS = 0.15f
-    private const val MIN_STANDBY_BRIGHTNESS = 0.02f
-    private const val MAX_STANDBY_BRIGHTNESS = 0.12f
-    private const val MAX_SCRIM_ALPHA = 0.40f
-    private const val MIN_SCRIM_ALPHA = 0.0f
+    private const val MIN_STANDBY_BRIGHTNESS = 0.004f
+    private const val MAX_STANDBY_BRIGHTNESS = 0.04f
+    private const val MAX_SCRIM_ALPHA = 0.80f
+    private const val MIN_SCRIM_ALPHA = 0.40f
 
     fun compute(nightActive: Boolean, nightPercent: Int, inCall: Boolean): DisplayDimStyle {
         if (!nightActive) {

@@ -193,16 +193,16 @@ class NightDimControllerTest {
         assertEquals(0, dayCall.scrimAlpha)
 
         val night0 = NightDimBrightness.compute(nightActive = true, nightPercent = 0, inCall = false)
-        assertEquals(0.02f, night0.screenBrightness, 0.0001f)
-        assertEquals(102, night0.scrimAlpha) // 40% of 255
+        assertEquals(0.004f, night0.screenBrightness, 0.0001f)
+        assertEquals(204, night0.scrimAlpha) // 80% of 255
 
         val night50 = NightDimBrightness.compute(nightActive = true, nightPercent = 50, inCall = false)
-        assertEquals(0.07f, night50.screenBrightness, 0.0001f)
-        assertEquals(51, night50.scrimAlpha) // 20% of 255
+        assertEquals(0.022f, night50.screenBrightness, 0.0001f)
+        assertEquals(153, night50.scrimAlpha) // 60% of 255
 
         val night100 = NightDimBrightness.compute(nightActive = true, nightPercent = 100, inCall = false)
-        assertEquals(0.12f, night100.screenBrightness, 0.0001f)
-        assertEquals(0, night100.scrimAlpha) // 0% of 255
+        assertEquals(0.04f, night100.screenBrightness, 0.0001f)
+        assertEquals(102, night100.scrimAlpha) // 40% of 255
 
         val nightCall = NightDimBrightness.compute(nightActive = true, nightPercent = 0, inCall = true)
         assertEquals(0.15f, nightCall.screenBrightness, 0.0001f)
